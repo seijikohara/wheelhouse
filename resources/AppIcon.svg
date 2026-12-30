@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The view from the bridge of a ship to the horizon. -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="#17324D"/>
+  <defs>
+    <clipPath id="shape"><rect x="100" y="100" width="824" height="824" rx="186"/></clipPath>
+    <clipPath id="panes">
+      <path d="M170 388L196 636H366L354 356Z"/>
+      <path d="M394 354L402 636H622L630 354Z"/>
+      <path d="M670 356L658 636H828L854 388Z"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#panes)">
+    <rect x="100" y="300" width="824" height="230" fill="#BFE3EE"/>
+    <rect x="100" y="516" width="824" height="160" fill="#2F8FA3"/>
+    <circle cx="512" cy="470" r="58" fill="#FFB547"/>
+    <rect x="430" y="548" width="164" height="16" rx="8" fill="#FFB547" fill-opacity="0.75"/>
+    <rect x="470" y="584" width="84" height="16" rx="8" fill="#FFB547" fill-opacity="0.55"/>
+  </g>
+  <path d="M150 300C270 262 400 246 512 246S754 262 874 300" fill="none" stroke="#E8EEF2" stroke-width="40" stroke-linecap="round"/>
+  <rect x="184" y="700" width="656" height="44" rx="22" fill="#E8EEF2"/>
+  <g fill="#E8EEF2">
+    <circle cx="300" cy="806" r="24"/>
+    <circle cx="512" cy="806" r="24" fill="#FFB547"/>
+    <circle cx="724" cy="806" r="24"/>
+  </g>
+</svg>

@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+#
+# Runs the tests of wheelhouse_core that need a real API server.
+#
+# Usage:
+#   script/test-cluster start FOLDER          Downloads the tools, and starts a cluster.
+#   script/test-cluster test FOLDER [FILTER]  Runs the tests.
+#   script/test-cluster stop FOLDER           Stops the cluster, and deletes its data.
+#
+# All files stay in FOLDER, which must be an absolute path. The script does not
+# read or change ~/.kube/config. The servers accept only local connections.
+set -euo pipefail
+
+readonly kwok_url="https://github.com/kubernetes-sigs/kwok/releases/download/v0.8.0"
+readonly kubernetes_url="https://github.com/kwok-ci/k8s/releases/download/v1.37.4-kwok.0-darwin-arm64"
+readonly etcd="etcd-v3.7.5-darwin-arm64"
+readonly etcd_url="https://github.com/etcd-io/etcd/releases/download/v3.7.5"
+readonly metrics_url="https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.8.1"
+readonly helm="helm-v4.3.3-darwin-arm64.tar.gz"
+readonly name="wheelhouse"
+readonly etcd_port=32379
+readonly large_test="updates_of_10000_pods_merge"
+# The simulated containers need these types for their logs, shells, and ports.
+readonly simulations="Logs,Exec,Attach,PortForward,ClusterResourceUsage,Metric"
+
+usage() {
+  sed -n '5,8p' "$0" >&2
+  exit 2
+}
+
+# Downloads a file unless it is present, and compares its SHA-256 checksum.
+fetch() {
+  local url="$1" path="$2" checksum="$3"
+  if [[ ! -f "$path" ]]; then
+    curl --fail --location --silent --show-error --output "$path.part" "$url"
+    mv "$path.part" "$path"
+  fi
+  shasum --algorithm 256 --check --quiet <<<"$checksum  $path"
+}
+
+download_tools() {
+  mkdir -p "$tools" "$folder/archives"
+  fetch "$kwok_url/kwok-darwin-arm64" "$tools/kwok" \
+    69a064ec98d37844d9d742b5b28ff57825659a983ccc3e208daa6948b94d64ba
+  fetch "$kwok_url/kwokctl-darwin-arm64" "$tools/kwokctl" \
+    9323a59adb9c27854bd2a76652ad00258bcbb68acc40aba0dc21e362b67b7d6a
+  fetch "$kubernetes_url/kube-apiserver" "$tools/kube-apiserver" \
+    d70e09308089550f009a05f9ccde55f228ffe220e561b7b35ec679b7908e3c0c
+  fetch "$kubernetes_url/kube-controller-manager" "$tools/kube-controller-manager" \
+    fba377ae2da99556bceba85c2e070ee4166570f960a934d3c0b61addef1f7705
+  fetch "$kubernetes_url/kube-scheduler" "$tools/kube-scheduler" \
+    6f484321a0306c3a88d6b4e8d11dfcaaea5973825ab5a690d19ecb8dac2850f0
+  fetch "$kubernetes_url/kubectl" "$tools/kubectl" \
+    39862359fdef56e1c47eb9a2a75fbd1f25c68b22ae96f022029b864cfdecce58
+  fetch "$metrics_url/metrics-server-darwin-arm64" "$tools/metrics-server" \
+    46dc76100d18d627bd73bbbec1c14a2d1af73dec6a65985771b29bda889f0845
+  fetch "$etcd_url/$etcd.zip" "$folder/archives/$etcd.zip" \
+    a081a6600666139ead6de9b0bc60e05781d59735f910e48c1bd447a4e530f7e1
+  fetch "https://get.helm.sh/$helm" "$folder/archives/$helm" \
+    f9159afca8952e25e7fd4f9b74b07cb402b11a6c38c5366f930cfd2ef27f5462
+  fetch "$kwok_url/metrics-usage.yaml" "$folder/archives/metrics-usage.yaml" \
+    880e46f117cc83587a210aaacc9c6b49ff55aaf455648f497281634377d09437
+  unzip -q -o -j "$folder/archives/$etcd.zip" "$etcd/etcd" "$etcd/etcdctl" -d "$tools"
+  tar -xzf "$folder/archives/$helm" -C "$tools" --strip-components 1 darwin-arm64/helm
+  chmod +x "$tools"/*
+}
+
+# Runs kwokctl without the settings of the user.
+kwokctl() {
+  HOME="$folder/home" KWOK_WORKDIR="$folder/kwok" KUBECONFIG="$kubeconfig" \
+    "$tools/kwokctl" "$@" --name "$name"
+}
+
+start() {
+  download_tools
+  mkdir -p "$folder/home"
+  # The simulated containers run commands on this computer, so no other computer
+  # may reach them.
+  cat >"$folder/kwokctl.yaml" <<YAML
+apiVersion: config.kwok.x-k8s.io/v1alpha1
+kind: KwokctlConfiguration
+options:
+  bindAddress: 127.0.0.1
+YAML
+  kwokctl create cluster \
+    --config "$folder/kwokctl.yaml" \
+    --runtime binary \
+    --kubeconfig "$kubeconfig" \
+    --etcd-port "$etcd_port" \
+    --etcd-binary "$tools/etcd" \
+    --kube-apiserver-binary "$tools/kube-apiserver" \
+    --kube-controller-manager-binary "$tools/kube-controller-manager" \
+    --kube-scheduler-binary "$tools/kube-scheduler" \
+    --kwok-controller-binary "$tools/kwok" \
+    --metrics-server-binary "$tools/metrics-server" \
+    --enable metrics-server \
+    --enable-crds "$simulations" \
+    --disable-qps-limits \
+    --wait 60s
+  "$tools/kubectl" --kubeconfig "$kubeconfig" apply \
+    --filename "$folder/archives/metrics-usage.yaml" --filename - <<YAML
+apiVersion: v1
+kind: Node
+metadata:
+  name: node-1
+  annotations:
+    kwok.x-k8s.io/node: fake
+    metrics.k8s.io/resource-metrics-path: /metrics/nodes/node-1/metrics/resource
+  labels: {type: kwok, kubernetes.io/hostname: node-1}
+status:
+  allocatable: {cpu: "32", memory: 256Gi, pods: "20000"}
+  capacity: {cpu: "32", memory: 256Gi, pods: "20000"}
+YAML
+}
+
+run_tests() {
+  cd "$(dirname "$0")/.."
+  WHEELHOUSE_TEST_KUBECONFIG="$kubeconfig" \
+    WHEELHOUSE_TEST_TOOLS="$tools" \
+    WHEELHOUSE_TEST_ETCD="http://127.0.0.1:$etcd_port" \
+    cargo test --package wheelhouse_core --lib -- --ignored "$@"
+}
+
+# The test with many pods slows the API server, so it runs alone.
+run_all_tests() {
+  run_tests --skip "$large_test"
+  run_tests "$large_test" --nocapture
+}
+
+[[ $# -ge 2 && "$2" == /* ]] || usage
+readonly folder="$2"
+readonly tools="$folder/bin"
+readonly kubeconfig="$folder/kubeconfig"
+
+case "$1" in
+  start) start ;;
+  test) if [[ $# -gt 2 ]]; then run_tests "${@:3}"; else run_all_tests; fi ;;
+  stop) kwokctl delete cluster ;;
+  *) usage ;;
+esac

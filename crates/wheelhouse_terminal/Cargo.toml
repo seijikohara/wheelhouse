@@ -1,0 +1,23 @@
+[package]
+name = "wheelhouse_terminal"
+description = "A view of GPUI that shows the terminal of a program"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+alacritty_terminal.workspace = true
+gpui-kit.workspace = true
+log.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+image.workspace = true
