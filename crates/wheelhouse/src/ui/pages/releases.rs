@@ -1,0 +1,401 @@
+//! The Helm releases of the selected namespaces.
+
+mod details;
+
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    component::{
+        ActiveTheme as _, StyledExt as _,
+        button::Button,
+        h_flex,
+        resizable::{h_resizable, resizable_panel},
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px, rems,
+};
+use jiff::Timestamp;
+use wheelhouse_core::{Control, Error, Namespaces, Release};
+
+use self::details::{ReleaseDetails, ReleaseEvent};
+use crate::{
+    actions::{Confirm, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious},
+    assets::IconName,
+    format,
+    model::{
+        ClusterModel, Loaded,
+        release::{health, state},
+    },
+    theme::{BODY, CAPTION, TITLE},
+    ui::elements::{Placeholder, caption, plain, reading, scroll_area, state_shape},
+};
+
+const ROW_HEIGHT: f32 = 30.;
+const LIST_WIDTH: f32 = 360.;
+const DETAILS_WIDTH: f32 = 520.;
+/// The limits of the width of the details.
+const DETAILS_WIDTHS: (f32, f32) = (340., 760.);
+
+/// The width of each column in rem. The names use the remaining space.
+const NAMESPACE: f32 = 8.;
+const CHART: f32 = 11.;
+const APP_VERSION: f32 = 7.;
+const STATE: f32 = 8.;
+const REVISION: f32 = 5.;
+const UPDATED: f32 = 5.;
+
+pub struct ReleasesPage {
+    model: Entity<ClusterModel>,
+    releases: Loaded<Vec<Release>>,
+    /// The namespace and the name of the selected release.
+    selected: Option<(String, String)>,
+    details: Option<(Entity<ReleaseDetails>, Subscription)>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    _reading: Option<Task<()>>,
+}
+
+impl Focusable for ReleasesPage {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+fn key(release: &Release) -> (String, String) {
+    (release.namespace.clone(), release.name.clone())
+}
+
+fn cell(width: f32) -> Div {
+    h_flex().flex_none().w(rems(width)).min_w_0().px_2()
+}
+
+fn name_cell() -> Div {
+    h_flex().flex_1().min_w_0().px_2()
+}
+
+impl ReleasesPage {
+    pub fn new(model: Entity<ClusterModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            model,
+            releases: Loaded::Reading,
+            selected: None,
+            details: None,
+            focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            _reading: None,
+        };
+        this.read(window, cx);
+        this
+    }
+
+    /// Reads the releases again. The present ones stay visible in the meantime.
+    pub fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let Some(api) = model.api() else {
+            return;
+        };
+        let namespaces = model.namespaces().clone();
+        let work =
+            cx.background_spawn(async move { api.releases(&namespaces, &Control::default()) });
+        self._reading = Some(cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            // The user can close the page.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.releases = match result {
+                    Ok(mut releases) => {
+                        releases.sort_by_key(key);
+                        Loaded::Ready(releases)
+                    }
+                    Err(error) => Loaded::Failed(error),
+                };
+                if this.details.is_some() {
+                    this.show_details(window, cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn items(&self) -> &[Release] {
+        match &self.releases {
+            Loaded::Ready(releases) => releases,
+            _ => &[],
+        }
+    }
+
+    fn position(&self) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        self.items()
+            .iter()
+            .position(|release| key(release) == *selected)
+    }
+
+    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(release) = self.items().get(index) else {
+            return;
+        };
+        self.selected = Some(key(release));
+        self.scroll.scroll_to_item(index);
+        self.show_details(window, cx);
+    }
+
+    fn step(&mut self, distance: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.items().len().saturating_sub(1);
+        let index = match self.position() {
+            Some(position) => position.saturating_add_signed(distance).min(last),
+            None if distance < 0 => last,
+            None => 0,
+        };
+        self.select(index, window, cx);
+    }
+
+    /// Shows the selected release, or no details after its removal.
+    fn show_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        let release = self.position().map(|position| &self.items()[position]);
+        let Some(release) = release.cloned() else {
+            self.details = None;
+            return;
+        };
+        if let Some((details, _)) = &self.details
+            && *details.read(cx).release() == release
+        {
+            return;
+        }
+        // The same part stays visible for another release.
+        let tab = self
+            .details
+            .as_ref()
+            .map(|(details, _)| details.read(cx).tab());
+        let model = self.model.clone();
+        let details =
+            cx.new(|cx| ReleaseDetails::new(model, release, tab.unwrap_or_default(), window, cx));
+        let events = cx.subscribe_in(
+            &details,
+            window,
+            |this, _, event: &ReleaseEvent, window, cx| match event {
+                ReleaseEvent::Close => {
+                    this.close_details(window, cx);
+                }
+            },
+        );
+        self.details = Some((details, events));
+    }
+
+    /// Closes the details. Returns `false` if they are not open.
+    pub fn close_details(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_open = self.details.take().is_some();
+        if is_open {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+        is_open
+    }
+
+    pub fn toggle_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.close_details(window, cx) {
+            self.show_details(window, cx);
+        }
+    }
+
+    /// Returns whether the list needs the column with the namespaces.
+    fn has_namespaces(&self, cx: &App) -> bool {
+        match self.model.read(cx).namespaces() {
+            Namespaces::All => true,
+            Namespaces::Some(names) => names.len() > 1,
+        }
+    }
+
+    fn render_columns(&self, cx: &App) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        h_flex()
+            .flex_none()
+            .h_8()
+            .px_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(CAPTION)
+            .text_color(theme.muted_foreground)
+            .child(name_cell().child("Name"))
+            .children(
+                self.has_namespaces(cx)
+                    .then(|| cell(NAMESPACE).child("Namespace")),
+            )
+            .child(cell(CHART).child("Chart"))
+            .children(
+                self.details
+                    .is_none()
+                    .then(|| cell(APP_VERSION).child("App version")),
+            )
+            .child(cell(STATE).child("State"))
+            .child(cell(REVISION).justify_end().child("Revision"))
+            .child(cell(UPDATED).justify_end().child("Updated"))
+    }
+
+    fn render_row(
+        &self,
+        index: usize,
+        release: &Release,
+        now: Timestamp,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let is_selected = self.selected.as_ref() == Some(&key(release));
+        let theme = cx.theme();
+        let (hover, active, quiet) = (theme.list_hover, theme.list_active, theme.muted_foreground);
+        let text = |text: String| div().truncate().child(text);
+        h_flex()
+            .id(("release", index))
+            .test_support()
+            .role(Role::Row)
+            .aria_label(release.name.clone())
+            .aria_selected(is_selected)
+            .flex_none()
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .px_2()
+            .text_size(BODY)
+            .cursor_default()
+            .map(|this| {
+                if is_selected {
+                    this.bg(active)
+                } else {
+                    this.hover(|this| this.bg(hover))
+                }
+            })
+            .child(name_cell().child(text(release.name.clone())))
+            .children(self.has_namespaces(cx).then(|| {
+                cell(NAMESPACE)
+                    .text_color(quiet)
+                    .child(text(release.namespace.clone()))
+            }))
+            .child(cell(CHART).child(text(format!("{} {}", release.chart, release.chart_version))))
+            .children(self.details.is_none().then(|| {
+                cell(APP_VERSION).child(text(release.app_version.clone().unwrap_or_default()))
+            }))
+            .child(
+                cell(STATE)
+                    .gap_1p5()
+                    .child(state_shape(health(release), cx))
+                    .child(text(state(release))),
+            )
+            .child(
+                cell(REVISION)
+                    .justify_end()
+                    .child(release.revision.to_string()),
+            )
+            .child(
+                cell(UPDATED)
+                    .justify_end()
+                    .text_color(quiet)
+                    .child(format::age(release.updated_at, now)),
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.focus.focus(window, cx);
+                this.select(index, window, cx);
+            }))
+    }
+
+    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        match &self.releases {
+            Loaded::Reading => reading("Reading the Helm releases…", cx).into_any_element(),
+            Loaded::Failed(error) => {
+                let title = match error {
+                    Error::Forbidden(_) => "You cannot read the Helm releases",
+                    _ => "Cannot read the Helm releases",
+                };
+                Placeholder::new(IconName::Ban, title)
+                    .explanation(format!("Helm stores them in Secrets. {}", plain(error)))
+                    .action(
+                        Button::new("retry-releases")
+                            .outline()
+                            .label("Try again")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.releases = Loaded::Reading;
+                                this.read(window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .render(cx)
+                    .into_any_element()
+            }
+            Loaded::Ready(releases) if releases.is_empty() => {
+                let place = self.model.read(cx).namespace_phrase();
+                Placeholder::new(IconName::Package, format!("No Helm releases in {place}"))
+                    .render(cx)
+                    .into_any_element()
+            }
+            Loaded::Ready(releases) => {
+                let now = Timestamp::now();
+                let rows: Vec<_> = releases
+                    .iter()
+                    .enumerate()
+                    .map(|(index, release)| self.render_row(index, release, now, cx))
+                    .collect();
+                v_flex()
+                    .size_full()
+                    .child(self.render_columns(cx))
+                    .child(div().flex_1().min_h_0().child(scroll_area(
+                        "releases-list",
+                        &self.scroll,
+                        |area| area.flex().flex_col().children(rows),
+                    )))
+                    .into_any_element()
+            }
+        }
+    }
+}
+
+impl Render for ReleasesPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.items().len();
+        let list = v_flex()
+            .key_context(LIST_CONTEXT)
+            .track_focus(&self.focus)
+            .size_full()
+            .bg(cx.theme().background)
+            .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.step(1, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
+                this.step(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectFirst, window, cx| this.select(0, window, cx)))
+            .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
+                this.select(this.items().len().saturating_sub(1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Confirm, window, cx| this.show_details(window, cx)))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .h_12()
+                    .gap_2()
+                    .px_4()
+                    .child(
+                        div()
+                            .id("releases-title")
+                            .role(Role::Heading)
+                            .text_size(TITLE)
+                            .font_semibold()
+                            .child("Helm releases"),
+                    )
+                    .when(count > 0, |this| {
+                        this.child(caption(format::digits(count), cx))
+                    }),
+            )
+            .child(div().flex_1().min_h_0().child(self.render_content(cx)));
+        h_resizable("release-columns")
+            .child(
+                resizable_panel()
+                    .size_range(px(LIST_WIDTH)..Pixels::MAX)
+                    .child(list),
+            )
+            .children(self.details.as_ref().map(|(details, _)| {
+                resizable_panel()
+                    .size(px(DETAILS_WIDTH))
+                    .size_range(px(DETAILS_WIDTHS.0)..px(DETAILS_WIDTHS.1))
+                    .flex_none()
+                    .child(details.clone())
+            }))
+    }
+}

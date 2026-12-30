@@ -1,0 +1,36 @@
+[package]
+name = "wheelhouse"
+description = "A Kubernetes manager for Macs with Apple silicon that explains problems in plain words"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Adds an invented cluster for the tests and the pictures.
+testing = ["wheelhouse_core/testing"]
+
+[dependencies]
+env_logger.workspace = true
+futures-channel.workspace = true
+futures-util.workspace = true
+gpui-kit.workspace = true
+jiff.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wheelhouse_core.workspace = true
+wheelhouse_insight.workspace = true
+wheelhouse_macos.workspace = true
+wheelhouse_terminal.workspace = true
+
+[dev-dependencies]
+anyhow.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+image.workspace = true
+wheelhouse = { path = ".", features = ["testing"] }

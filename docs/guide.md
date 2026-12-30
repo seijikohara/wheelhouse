@@ -1,0 +1,583 @@
+# Use Wheelhouse
+
+This guide is for people who installed Wheelhouse and who know the basic terms of Kubernetes.
+For the installation, read the [README](../README.md#install).
+
+- [Open a cluster](#open-a-cluster)
+- [Protect a cluster](#protect-a-cluster)
+- [Select the namespaces](#select-the-namespaces)
+- [Find the cause of a problem](#find-the-cause-of-a-problem)
+- [Find objects in a list](#find-objects-in-a-list)
+- [Read the details of an object](#read-the-details-of-an-object)
+- [Read logs](#read-logs)
+- [Open a shell](#open-a-shell)
+- [Forward a port](#forward-a-port)
+- [Change a cluster](#change-a-cluster)
+- [Compare two places](#compare-two-places)
+- [Manage Helm releases](#manage-helm-releases)
+- [Find a command or an object](#find-a-command-or-an-object)
+- [Change the settings](#change-the-settings)
+- [What Wheelhouse stores](#what-wheelhouse-stores)
+- [Solve a problem with the app](#solve-a-problem-with-the-app)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+
+If you close the window, the app quits.
+The app asks first in these cases:
+
+- A change is still running.
+- You did not apply changed YAML.
+- A shell is open.
+
+## Open a cluster
+
+The page **Contexts** appears when no cluster is open. To open it later, press <kbd>⌘T</kbd>.
+
+Wheelhouse lists the contexts of these files:
+
+- The files in the variable `KUBECONFIG` of your login shell
+- `~/.kube/config`, if `KUBECONFIG` is empty
+- The files that you add with **Add a kubeconfig file…**
+
+Click a context to connect. To find a context, enter a part of its name, and press <kbd>Return</kbd>.
+Each open context has a tab at the top of the window.
+A number on the tab shows how many problems the cluster has.
+
+A kubeconfig can turn off the verification of the server with `insecure-skip-tls-verify`.
+The text **does not verify the server** marks such a context, and its tab shows a shield.
+Another computer can then pretend to be the cluster, and read your credentials.
+
+A change of the kubeconfig can give a context the address of another server.
+Wheelhouse compares the addresses when it connects, and before each command of Helm.
+If they differ, the connection ends, and Wheelhouse reads the contexts again.
+Click **Select the context again**, check the address, and click the context.
+An open shell and changed YAML stay in the earlier tab.
+
+On macOS 15 or later, an app needs your permission for the local network.
+If a cluster is in this network, allow the access at the first connection.
+To change your answer, open **System Settings** > **Privacy & Security** > **Local Network**.
+
+| Goal | Action |
+| --- | --- |
+| Read changed kubeconfig files again | Press <kbd>⌘R</kbd> on the page **Contexts** |
+| Remove an added file from the list | Click **Remove the file from Wheelhouse**. The file itself stays. |
+| Connect a tab from the last use | Select the tab, and click **Connect** |
+| Connect again after an interruption | Select **File** > **Reconnect** |
+| Show the next or the previous cluster | Press <kbd>⌃Tab</kbd> or <kbd>⌃⇧Tab</kbd> |
+| Close a cluster | Click the cross on its tab. Its logs, shells, and forwarded ports end. |
+
+Wheelhouse never connects on its own when it starts.
+
+### Sign in with a program
+
+A kubeconfig file can name a program that signs you in, such as `aws` or `gke-gcloud-auth-plugin`.
+Wheelhouse runs this program with the `PATH` of your login shell.
+The program can open a browser. Wheelhouse waits for at most 5 minutes.
+
+If the sign-in fails, Wheelhouse shows a command for these programs:
+
+| Program in the kubeconfig | Command |
+| --- | --- |
+| `aws`, `aws-iam-authenticator` | `aws sso login` |
+| `gke-gcloud-auth-plugin`, `gcloud` | `gcloud auth login` |
+| `kubelogin` | `az login` |
+| `doctl` | `doctl auth init` |
+
+Run the command in a terminal, and click **Try again**.
+
+## Protect a cluster
+
+Wheelhouse refuses all changes of a protected context.
+A context is protected from the beginning if its name contains `prod`, `prd`, or the word `live`.
+The capitalization has no effect. A name such as `delivery` does not contain the word.
+
+If the address of a context changes, a protection that you turned on stays.
+If you removed the protection, the name decides again, because the address can belong to another cluster.
+
+A yellow line at the top and the button **Protected** show the protection.
+
+To change a protected cluster:
+
+1. Click **Protected**.
+2. Enter the name of the context.
+3. Click **Allow changes**. The protection returns after 15 minutes, even if your Mac sleeps in between.
+
+To return to the protection earlier, click the button at the same place again.
+
+To protect another context, or to remove the protection permanently, open the settings with <kbd>⌘,</kbd>.
+The switch **Protected** asks for the name of the context before it removes the protection.
+
+The protection has these effects:
+
+| Operation | In a protected context |
+| --- | --- |
+| Read objects, logs, and events | Works |
+| Forward a port | Works |
+| Change, create, or delete an object | Refused |
+| Open a shell or a debug container | Refused. A shell that is already open continues. |
+| Roll back or uninstall a Helm release | Refused |
+
+The protection prevents mistakes in Wheelhouse. It does not replace the permissions (RBAC) of the cluster.
+A program that uses a forwarded port can still change data behind the port.
+
+## Select the namespaces
+
+The button at the top right shows the selected namespaces. At first, it is the namespace of the context.
+
+1. Click the button, or press <kbd>⇧⌘N</kbd>.
+2. Click a namespace to see only this one. Use the check boxes to see several.
+3. To see everything, select **All namespaces**.
+
+Without the permission to list the namespaces, enter the complete name, and press <kbd>Return</kbd>.
+
+Wheelhouse reads only the selected namespaces. Problems, relations, and counts thus contain only their objects.
+
+## Find the cause of a problem
+
+Press <kbd>⌘1</kbd> to open the page **Needs attention**.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/attention-dark.png">
+  <img src="images/attention-light.png" alt="The page Needs attention. Each problem has a chain of objects, an explanation, and steps.">
+</picture>
+
+Each problem contains these parts:
+
+| Part | Content |
+| --- | --- |
+| Chain | The way from the workload or the entry to the cause. The link in front of the cause is broken. Click an object to open its details. |
+| Title and explanation | The problem in plain words |
+| **The log names a reason** | A line at the end of the log with a known error, and its meaning. Absent if Wheelhouse knows no such line. |
+| Steps | What to do next. Some steps have a button, such as **Show the logs of the last crash**. |
+| **What the cluster reports** | The events and the fields that prove the explanation |
+
+**Broken now** shows only the objects that do not do their work now.
+**Needs a look** shows only the problems that affect a part of a workload or that come soon.
+The page follows the cluster. A solved problem stays for 5 seconds with the mark **Resolved**.
+If the connection breaks, the page keeps the last known problems and shows **Not live since** with a time.
+The tab of the cluster then has another symbol. Click **Reconnect** to connect immediately.
+
+Wheelhouse finds problems of these kinds:
+
+| Area | Problems |
+| --- | --- |
+| Containers | Crashes, too little memory, failed probes, slow starts, missing settings, forbidden users, and failed image downloads |
+| Pods | No suitable node, evicted pods, volumes that do not mount, and network failures |
+| Workloads | Rollouts that do not advance, pods that the cluster rejects, failed jobs, and schedules that do not run |
+| Network | Services without pods, wrong ports, and an Ingress with a missing target |
+| Nodes | Nodes that are not ready or that lack memory, disk space, or processes |
+| Others | Claims without a volume, autoscalers without values, certificates that expire, and objects that do not disappear after their deletion |
+
+If you have no permission to read a type, its problems stay hidden. A text at the top names these types.
+
+## Find objects in a list
+
+The sidebar lists the types of the cluster. Your custom types are in the section **Custom**.
+Click a type to see its objects. The list follows the cluster.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/pods-dark.png">
+  <img src="images/pods-light.png" alt="The list of the pods with their states and their use of CPU and memory, and the details of a pod that crashes">
+</picture>
+
+To keep a type at the top of the sidebar, right-click it, and select **Keep at the top**.
+A crossed circle next to a type means that you have no permission to list it.
+
+| Goal | Action |
+| --- | --- |
+| Search | Press <kbd>⌘F</kbd>, and enter a part of the name, the namespace, or the state |
+| Find objects by a label | Enter the end of the key and the start of the value, such as `app=web` |
+| Show only one state | Click **Failing**, **Waiting**, **Working**, or **Off** above the list |
+| Sort | Click a column. Click it again for the reverse order, and a third time for the original order. |
+| See more columns | Click **Show all columns** |
+| Open the details | Double-click a row, or press <kbd>Return</kbd> |
+| Select several objects | Hold <kbd>⌘</kbd> or <kbd>⇧</kbd> during the click |
+| See the commands of an object | Right-click the row, or press <kbd>⌘↓</kbd> |
+
+All words of a search must match. A narrow window hides some columns.
+
+The columns are the same as in the output of `kubectl get`.
+The column **State** replaces the status with a text of Wheelhouse and with a shape:
+
+| Shape | Meaning |
+| --- | --- |
+| Square | Failing |
+| Triangle | Waiting |
+| Circle | Working |
+| Line | Off |
+
+The bars for CPU and memory show the use of a pod or a node. For a pod, the line in the bar is the request, and the end is the limit.
+A yellow bar means that the use reached 90% of the limit. These columns need metrics-server.
+
+If the connection breaks, the text **Not live since** and a time appear. Click **Reconnect** to connect immediately.
+
+## Read the details of an object
+
+The details appear at the right side. To show or hide them, press <kbd>⌥⌘0</kbd>.
+
+| Tab | Content |
+| --- | --- |
+| **Overview** | The problem of the object, its most important facts, containers, conditions, labels, and annotations |
+| **Logs** | The merged log of all containers. Present for pods, Services, and workloads, but not for a CronJob. |
+| **Shell** | The start of a [shell](#open-a-shell). Present only for pods. |
+| **YAML** | The complete object. Click **Edit** to [change it](#edit-yaml). |
+| **Events** | What the cluster reported about the object. The cluster forgets an event after about an hour. |
+| **Relations** | The connected objects, from the entry at the top to the node at the bottom. A missing object is yellow. |
+
+The tab **Relations** shows at most three objects of each kind in a row. It contains only objects in the selected namespaces.
+
+The overview shows environment variables. If a pod contains a value directly, the value is readable.
+
+### See the values of a ConfigMap or a Secret
+
+The section **Values** shows the content of a ConfigMap. It shows only the size of each value of a Secret.
+
+| Goal | Action |
+| --- | --- |
+| See the value of a Secret | Press and hold the eye. The value disappears when you release it. |
+| Copy a value | Click **Copy the value**. This also works while the value is hidden. |
+| Change or remove a value | Click **Change the value…** or **Remove the value…** |
+| Add a value | Select **Add a value…** |
+
+## Read logs
+
+Open the details of a pod, a Service, or a workload, and select **Logs**.
+Wheelhouse merges the lines of all containers in the order of their time. A color and the end of the name mark the pod.
+One log contains at most 100 containers.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/logs-dark.png">
+  <img src="images/logs-light.png" alt="The merged log of five pods at the bottom of the window, with the search for a word">
+</picture>
+
+| Goal | Action |
+| --- | --- |
+| Search | Press <kbd>⌘F</kbd>, and enter a text. <kbd>⌘G</kbd> and <kbd>⇧⌘G</kbd> show the next and the previous match. |
+| Hide the lines without a match | Click **Only matches** |
+| See the reason for a crash | Click **Before the last restart** |
+| Read an earlier time | Click **Latest lines**, and select another period |
+| Read only one container | Click **All containers**, and select the container |
+| Read a long line or a JSON object | Click the line. The values of a JSON object appear one below the other. |
+| Return to the end of the log | Click **Newest line** |
+| Keep the log while you work in other pages | Click **Keep the log at the bottom** |
+| Wrap the lines, hide the times, or save the lines | Open the menu with the three points |
+
+**Latest lines** contains the last 2,000 lines of each container.
+Wheelhouse keeps at most the number of lines in the [settings](#change-the-settings), also with **All lines**.
+The lines of one log use at most 64 MiB. A text above the lines tells you if older lines are missing.
+The search finds only the lines that Wheelhouse keeps.
+
+## Open a shell
+
+A shell can change everything that its container can reach. A [protected context](#protect-a-cluster) thus refuses a new shell.
+
+1. Open the details of a pod, and select **Shell**.
+2. Select the container.
+3. Enter a program, or keep the field empty. Wheelhouse then starts `bash`, or `sh` in an image without `bash`.
+4. Click **Open the shell**. The shell opens at the bottom of the window.
+
+To end the shell, close its tab. To hide the area at the bottom without ending the shell, press <kbd>⌃&#96;</kbd>.
+
+### Use an image without a shell
+
+Some images contain no shell. Wheelhouse can add a temporary container with its own tools to the pod:
+
+1. Open the details of the pod, and select **Shell**.
+2. Below **If the image has no shell**, enter an image, or keep `busybox:1.37`.
+3. Click **Start a debug container**.
+
+The container stays in the description of the pod until the pod is deleted.
+
+### Use the keyboard in a shell
+
+| Action | Shortcut |
+| --- | --- |
+| Copy the selected text, paste, or select everything | <kbd>⌘C</kbd>, <kbd>⌘V</kbd>, <kbd>⌘A</kbd> |
+| Clear the shell | <kbd>⌘K</kbd> |
+| Move by one word | <kbd>⌥←</kbd>, <kbd>⌥→</kbd> |
+| Scroll the history | <kbd>⇧</kbd> with <kbd>Page Up</kbd>, <kbd>Page Down</kbd>, <kbd>Home</kbd>, or <kbd>End</kbd> |
+| Open a link | <kbd>⌘</kbd> and a click |
+| Select text while a program uses the mouse | <kbd>⇧</kbd> and drag |
+
+<kbd>⌥</kbd> works as the Meta key. You thus cannot type symbols that need <kbd>⌥</kbd>.
+
+## Forward a port
+
+A forwarded port lets programs on your Mac reach a port in the cluster.
+
+1. Select **Forward a port…** in the commands of a pod, a Service, or a workload.
+2. Select or enter the port of the object.
+3. Enter a port of your Mac, or keep the field empty. The system then selects a free port.
+4. Click **Forward the port**.
+
+The list at the bottom of the window shows each port with its address, its pod, and the transferred data.
+
+- Click **Open in the browser** to open the address.
+- Click **Stop** to close the port, and **Start again** to open it.
+- If the pod ends, Wheelhouse uses another pod of the same Service or workload.
+
+Only programs on your Mac can reach the port. All ports close when you quit Wheelhouse.
+The list stays for the next start, but the ports stay closed until you click **Start again**.
+
+## Change a cluster
+
+Every change opens a dialog first. Nothing happens until you confirm it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/review-change-dark.png">
+  <img src="images/review-change-light.png" alt="The dialog for the rollback of a Deployment with the changed line and the kubectl command">
+</picture>
+
+| Part of the dialog | Content |
+| --- | --- |
+| Explanation | What Kubernetes does, and how many pods the change affects |
+| Differences | The lines that change. Present for edited, applied, and rolled back objects, for values, and for each new attempt after a failure. |
+| **The same change in a terminal** | A command that does the same. A value of a Secret appears as `<value>`. |
+
+The cluster checks most changes with a server-side dry run.
+The check applies the rules of the cluster, but the cluster does not store the result.
+If the cluster rejects the change, the dialog shows the reason.
+
+Wheelhouse changes only the objects that you reviewed.
+If another object has the same name when you confirm, it stays as it is, and you must review the change again.
+A rollback and a change of the number of pods, of values, or of YAML also need a new review if the content changed.
+
+Without an undo, the first <kbd>Return</kbd> closes the dialog and changes nothing.
+The dialog stays open while the change runs. To end the change earlier, click **Stop**.
+A stopped change can still be in effect. The dialog tells you if the answer of the cluster is missing.
+Then check the present state before another attempt.
+If a change of several objects fails for some of them, the dialog shows the reasons.
+Wheelhouse then reads the remaining objects again, and shows the new differences.
+Read them before you click the button again. Another click changes only the remaining objects.
+
+After some changes, a message with the button **Undo** appears for 20 seconds. The undo also opens the dialog first.
+
+| Command | Result | Undo | Check by the cluster |
+| --- | --- | --- | --- |
+| **Restart…** | Kubernetes replaces all pods one after another. | No | Yes |
+| **Scale…** | Changes the number of pods, up to 1,000. With 0, all pods stop. | Yes | Yes |
+| **Roll back…** | Restores the pods of an earlier revision. | Yes | Yes |
+| **Run now…** | Starts one job of a CronJob. The schedule stays the same. | No | Yes |
+| **Pause…**, **Continue…** | Stops or restarts the schedule of a CronJob. A job that runs continues. | Yes | Yes |
+| **Run again…** | Starts a copy of a job with a new name. | No | Yes |
+| **Cordon…**, **Uncordon…** | Closes or opens a node for new pods. The present pods continue. | Yes | Yes |
+| **Drain…** | Closes a node, and stops its pods. The pods of DaemonSets stay. | Only the closed node opens again. | No |
+| **Edit**, **Apply YAML…** | Changes or creates objects. | Yes, but not after the creation of an object | Yes |
+| **Add a value…**, **Change the value…**, **Remove the value…** | Changes one value of a ConfigMap or a Secret. | Yes | Yes |
+| **Delete…** | Deletes the selected objects and the objects that they own. | No | No |
+
+To delete a namespace or a custom type, you must enter its name, because the deletion also removes all its objects.
+You can delete only one of them at a time.
+
+A command is gray if you have no permission for it or if the context is protected.
+Point to a button to read the reason. A menu shows the reason at its end.
+While you see all namespaces, only the cluster checks the permissions in a namespace. The dialog shows its answer.
+
+### Edit YAML
+
+1. Open the details of an object, and select **YAML**.
+2. Click **Edit**, and change the text.
+3. Click **Review changes…**, and read the differences.
+4. Click **Apply**.
+
+Wheelhouse changes only the fields that you edited.
+To edit the text again, click **Cancel** in the review.
+If you leave the object, Wheelhouse asks before it discards your changes.
+In a Secret, the text **(hidden)** stands for each value. Keep it to keep the value. Write new values in Base64.
+
+### Apply YAML
+
+1. Select **File** > **Apply YAML…**.
+2. Paste the objects, or click **Read a file…**.
+3. Click **Review changes…**, and read the differences.
+4. Click **Apply**.
+
+The text can contain each object only once.
+Your text stays open until the cluster accepts it. To edit it again, click **Cancel** in the review.
+
+If another program manages a field, the cluster reports a conflict.
+To replace the value anyway, turn on **Take over the fields that other programs manage**.
+
+### Drain a node
+
+The dialog lists the pods that the drain stops.
+A drain respects the disruption budgets. The dialog shows which budget makes it wait.
+You must allow two effects separately:
+
+- Pods lose their temporary files.
+- Pods without a workload do not start again.
+
+To end a running drain, click **Stop**. The node stays closed for new pods.
+During a short interruption of the network, the drain continues to try.
+After two minutes without an answer, it stops, and the node stays closed.
+
+If a drain stops, the dialog names the pods that still run.
+To allow new pods on the node, click **Uncordon…**, or run the `kubectl` command in the dialog.
+To drain the node again, read the new list of pods, and allow the effects again.
+
+## Compare two places
+
+The page **Compare** shows the different fields of the same objects in two clusters or namespaces.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/compare-dark.png">
+  <img src="images/compare-light.png" alt="The comparison of the Deployments in staging and production, with the different fields of three objects">
+</picture>
+
+1. Select **Compare** in the sidebar.
+2. Select the type. To compare only one object, enter its name.
+3. Select a context and enter a namespace on each side.
+4. Click **Compare**. Wheelhouse connects to the other context only now, and only reads from it.
+
+The text **does not verify the server** marks a selected context that accepts every certificate.
+If a context leads to another server now, Wheelhouse removes its selection. Check the address, and select the context again.
+
+Wheelhouse compares objects with the same name. Pods with random names thus appear on one side only.
+The result leaves out the values that each cluster sets, such as the state, the times, and the addresses.
+Different values of Secrets appear as **Hidden value**.
+
+The page shows at most 500 names and 40 lines of a value. It does not follow the clusters. To update it, click **Compare** again.
+
+## Manage Helm releases
+
+Press <kbd>⌘6</kbd> to see the Helm releases in the selected namespaces.
+Wheelhouse reads them from the Secrets of the cluster, so you need the permission to read Secrets.
+The page does not follow the cluster. To update it, press <kbd>⌘R</kbd>.
+The state **Unreadable** means that the content of a Secret is damaged or belongs to another release.
+Wheelhouse does not change such a release, or a release with such a revision. The details show the reason.
+
+| Tab of a release | Content |
+| --- | --- |
+| **Overview** | The chart, the versions, the last change, and the notes of the chart |
+| **Values** | **Your values** and **Defaults of the chart**. Wheelhouse does not hide passwords in these values. |
+| **Manifest** | The objects of the release. The values of Secrets are hidden. |
+| **History** | All revisions. **Changes since this revision** shows the different values and objects. |
+
+These changes need the program `helm` in the `PATH` of your login shell. To install it, run `brew install helm`.
+
+| Command | Result |
+| --- | --- |
+| **Roll back…** next to a revision | Helm installs the objects of the revision again, and creates a new revision. Changes that Helm did not make can disappear. |
+| **Uninstall…** | Helm deletes all objects of the release and its history. |
+
+The cluster does not check these two changes before you confirm them, and Wheelhouse offers no undo.
+If you stop a rollback, the release can keep the state `pending-rollback`. Read the state with `helm history` before you change the release again.
+
+## Find a command or an object
+
+Press <kbd>⌘K</kbd>, and enter a part of a name.
+The list contains commands, types, objects, and contexts. It shows at most 100 results.
+
+The objects come from the selected namespaces, and only from the types that Wheelhouse examines for problems.
+To find an object of another type, open the list of the type.
+
+## Change the settings
+
+Press <kbd>⌘,</kbd> to open the settings:
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| **Text size** | 16 | The size of the text, from 12 to 22. The setting shows it in percent. |
+| **Lines of a log** | 50,000 | The number of lines that Wheelhouse keeps in memory for each log |
+| **CPU and memory** | 30 seconds | The time between two measurements of the pods and the nodes |
+| **Kubeconfig files** | None | More files for the page **Contexts**. Wheelhouse never changes them. |
+| **Contexts** | By the name | The color and the [protection](#protect-a-cluster) of each context |
+
+The menu above a log contains two more settings: **Wrap long lines** and **Show the times**.
+
+## What Wheelhouse stores
+
+Wheelhouse stores its settings in `~/Library/Preferences/io.github.seijikohara.wheelhouse.plist`:
+
+- The text size, the settings of the logs, and the time between two measurements
+- The paths of the kubeconfig files that you added
+- For each context: its name, its server address, the protection, the color, the last connection, and the selected namespaces
+- The open tabs, and the types that you keep at the top of the sidebar
+- The forwarded ports with the names of their objects
+- The size and the position of the window
+
+The file contains no credentials, no logs, and no content of objects.
+Wheelhouse writes other files only when you save the lines of a log.
+
+If Wheelhouse cannot read the settings, it protects every context.
+It keeps the unreadable text in the same file, with the key `settings.damaged`.
+To remove the protection of a context, use the settings of the app.
+
+To delete the settings, quit Wheelhouse, and run this command:
+
+```sh
+defaults delete io.github.seijikohara.wheelhouse
+```
+
+All contexts then get their original protection.
+
+## Solve a problem with the app
+
+A dialog or a page shows the text of an error. Part of the text comes from the cluster or from a program.
+
+| Message | Solution |
+| --- | --- |
+| **No clusters yet** | Add a kubeconfig file. If you use `KUBECONFIG`, set it in the configuration of your login shell. |
+| **… cannot be read** | Correct the kubeconfig file. The message names the line and the column of an error in the text. |
+| **The context … leads to … now** | The kubeconfig file changed after you selected the context. Click **Select the context again**, check the address, and connect again. |
+| **The program … is not installed** | Install the program. Make sure that your login shell finds it in its `PATH`. |
+| **… returned no credentials** | [Sign in](#sign-in-with-a-program) in a terminal, and click **Try again**. |
+| **The program needs a terminal** | Use another way to sign in. Wheelhouse cannot show the questions of a program. |
+| **Kubernetes removed the authentication provider …** | Create the context again with the current tools of your cloud. |
+| **The cluster rejected your credentials** | Sign in again, and select **File** > **Reconnect**. |
+| **You have no permission** | Ask the administrator of the cluster for the permission. |
+| **… cannot be reached** | Check the network, the VPN, and the proxy in the kubeconfig. |
+| **The certificate of … is not trusted** | Correct the certificate authority in the kubeconfig. |
+| **… The change did not run. Review it again** | The object is not the one that you reviewed. Read the new differences in the dialog before the next attempt. For a Helm release, close the dialog, and press <kbd>⌘R</kbd>. |
+| **The change can be in effect** | The app sent the change, but the answer is missing. Read the object again before you repeat the change. |
+| **The drain stopped**, **You stopped the drain** | The node stays closed. [Drain the node again](#drain-a-node), or allow new pods with **Uncordon…**. |
+| **The context … is protected** | [Allow changes](#protect-a-cluster) for some time. |
+| **The cluster reports no resource usage** | Install [metrics-server](https://github.com/kubernetes-sigs/metrics-server) in the cluster. |
+| **Install helm to change a release.** | Run `brew install helm`, and open the release again. |
+| **Another program uses the port …** | Select another port of your Mac, or keep the field empty. |
+| **macOS reserves the port …** | Select a port above 1023. |
+| **No pod became ready for the connection** | Find out why the pods are not ready on the page **Needs attention**. |
+| **The image has no shell** | [Start a debug container](#use-an-image-without-a-shell). |
+| **No log before a restart** | The container did not restart, or the node deleted the earlier log. |
+
+If the message does not help, [report the problem](https://github.com/seijikohara/wheelhouse/issues).
+Remove the names and the addresses of your clusters from the report.
+
+## Keyboard shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Show **Needs attention** | <kbd>⌘1</kbd> |
+| Show the pods, Deployments, Services, or nodes | <kbd>⌘2</kbd>, <kbd>⌘3</kbd>, <kbd>⌘4</kbd>, <kbd>⌘5</kbd> |
+| Show the Helm releases | <kbd>⌘6</kbd> |
+| Find a command or an object | <kbd>⌘K</kbd> |
+| Open a context | <kbd>⌘T</kbd> |
+| Show the next or the previous cluster | <kbd>⌃Tab</kbd>, <kbd>⌃⇧Tab</kbd> |
+| Select the namespaces | <kbd>⇧⌘N</kbd> |
+| Search in a list or in a log | <kbd>⌘F</kbd> |
+| Show the next or the previous match in a log | <kbd>⌘G</kbd>, <kbd>⇧⌘G</kbd> |
+| Read a list again | <kbd>⌘R</kbd> |
+| Show or hide the details | <kbd>⌥⌘0</kbd> |
+| Show or hide the logs, shells, and ports | <kbd>⌃&#96;</kbd> |
+| Open the settings | <kbd>⌘,</kbd> |
+| Larger text, smaller text, original size | <kbd>⌘+</kbd>, <kbd>⌘−</kbd>, <kbd>⌘0</kbd> |
+| Close the window and quit | <kbd>⌘W</kbd> or <kbd>⌘Q</kbd> |
+| Minimize the window | <kbd>⌘M</kbd> |
+| Hide Wheelhouse, or hide the other apps | <kbd>⌘H</kbd>, <kbd>⌥⌘H</kbd> |
+
+These shortcuts work in a list:
+
+| Action | Shortcut |
+| --- | --- |
+| Select the next or the previous row | <kbd>↓</kbd>, <kbd>↑</kbd> |
+| Add the next or the previous row to the selection | <kbd>⇧↓</kbd>, <kbd>⇧↑</kbd> |
+| Move by 20 rows | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> |
+| Select the first or the last row | <kbd>Home</kbd>, <kbd>End</kbd> |
+| Select all rows | <kbd>⌘A</kbd> |
+| Open the details | <kbd>Return</kbd> |
+| Copy the names of the selected objects | <kbd>⌘C</kbd> |
+| See the commands for the selected objects | <kbd>⌘↓</kbd> |
+| Delete the selected objects after a confirmation | <kbd>⌘⌫</kbd> |
+
+To reach a control without the pointer, press <kbd>Tab</kbd>.
+To close a dialog, press <kbd>Esc</kbd>. The dialog of a running change closes at its end.
+The section [Use the keyboard in a shell](#use-the-keyboard-in-a-shell) lists the shortcuts of a shell.

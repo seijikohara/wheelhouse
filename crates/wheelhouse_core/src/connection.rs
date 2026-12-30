@@ -1,0 +1,693 @@
+//! Sends requests to one API server.
+
+use std::time::Duration;
+
+use http::{HeaderValue, Response, StatusCode, header};
+use http_body_util::BodyExt as _;
+use hyper_rustls::HttpsConnector;
+use hyper_util::{
+    client::legacy::{
+        Client as HttpClient,
+        connect::{
+            Connect, HttpConnector,
+            proxy::{SocksV5, Tunnel},
+        },
+    },
+    rt::{TokioExecutor, TokioTimer},
+};
+use jiff::Timestamp;
+use k8s_openapi::api::core::v1::Pod;
+use kube::{
+    Api,
+    client::{Body, ConfigExt as _},
+};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::{
+    sync::{Mutex, watch},
+    time::{Instant, sleep, timeout},
+};
+use tower::{BoxError, ServiceBuilder};
+use tower_http::decompression::DecompressionLayer;
+
+use crate::{
+    Context, Error, ShellEnvironment,
+    control::record_change,
+    credentials::{CredentialProgram, is_expiring},
+    object::Object,
+    protection::Protection,
+    request::Call,
+    resource::ObjectRef,
+};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The time until an answer starts, and the longest pause within an answer.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
+/// The system checks a silent connection after this time. A dead connection of a
+/// log or of a shell has no other sign.
+const KEEPALIVE_TIME: Duration = Duration::from_secs(20);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+/// The system closes a connection after this number of checks without an answer.
+const KEEPALIVE_RETRIES: u32 = 3;
+/// The time for which an unused connection stays open.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// The number of repetitions if the API server is busy.
+const BUSY_RETRIES: u32 = 3;
+/// The pause before the first repetition. Each repetition doubles it.
+const BUSY_PAUSE: Duration = Duration::from_millis(500);
+/// The longest pause that the API server can request.
+const LONGEST_BUSY_PAUSE: Duration = Duration::from_secs(10);
+/// The pause after the first failed sign-in. Each failure doubles it. A program
+/// can open a browser, so an automatic repetition must be rare.
+const SIGN_IN_PAUSE: Duration = Duration::from_secs(5);
+const LONGEST_SIGN_IN_PAUSE: Duration = Duration::from_secs(300);
+
+/// A connection to one API server. The connection renews its credentials.
+pub(crate) struct Connection {
+    /// The settings without the credentials of the program.
+    config: kube::Config,
+    program: Option<CredentialProgram>,
+    pub protection: Protection,
+    state: Mutex<State>,
+    /// The number of calls of [`Self::renew`]. A change ends the open streams.
+    renewals: watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct State {
+    /// The number of renewals at the last sign-in.
+    renewals: u64,
+    ready: Option<Ready>,
+    failure: Option<Failure>,
+}
+
+#[derive(Clone)]
+struct Ready {
+    client: kube::Client,
+    /// Identifies the credentials, so that only one request renews them.
+    id: u64,
+    expires_at: Option<Timestamp>,
+}
+
+struct Failure {
+    error: Error,
+    count: u32,
+    until: Instant,
+}
+
+impl Connection {
+    /// Reads the settings of a context. The function sends no request.
+    pub async fn new(
+        context: &Context,
+        environment: &ShellEnvironment,
+        is_protected: bool,
+    ) -> Result<Self, Error> {
+        let mut config = context.read_config().await?;
+        let program = CredentialProgram::take(&mut config.auth_info, environment)?;
+        if let Some(provider) = &config.auth_info.auth_provider
+            && provider.name != "oidc"
+        {
+            return Err(Error::NotPossible(format!(
+                "Kubernetes removed the authentication provider {:?}. Create the context \
+                 again with the current tools of your cloud",
+                provider.name
+            )));
+        }
+        Ok(Self {
+            config,
+            program,
+            protection: Protection::new(&context.name, is_protected),
+            state: Mutex::default(),
+            renewals: watch::Sender::new(0),
+        })
+    }
+
+    /// Returns the address of the API server.
+    pub fn server(&self) -> String {
+        self.config.cluster_url.to_string()
+    }
+
+    /// Forgets all open connections, and lets the streams start again. The
+    /// function also allows an immediate sign-in after a failure.
+    pub fn renew(&self) {
+        self.renewals.send_modify(|count| *count += 1);
+    }
+
+    /// Returns a receiver that reports the calls of [`Self::renew`].
+    pub fn renewals(&self) -> watch::Receiver<u64> {
+        self.renewals.subscribe()
+    }
+
+    async fn ready(&self) -> Result<Ready, Error> {
+        // The lock lets parallel requests share one sign-in.
+        let mut state = self.state.lock().await;
+        let id = state.ready.as_ref().map_or(0, |ready| ready.id + 1);
+        let renewals = *self.renewals.borrow();
+        if state.renewals != renewals {
+            *state = State {
+                renewals,
+                ..State::default()
+            };
+        }
+        if let Some(ready) = &state.ready
+            && !is_expiring(ready.expires_at)
+        {
+            return Ok(ready.clone());
+        }
+        if let Some(failure) = &state.failure
+            && Instant::now() < failure.until
+        {
+            return Err(failure.error.clone());
+        }
+        match self.sign_in(id).await {
+            Ok(ready) => {
+                state.ready = Some(ready.clone());
+                state.failure = None;
+                Ok(ready)
+            }
+            Err(error) => {
+                let count = state.failure.as_ref().map_or(0, |failure| failure.count);
+                let pause = SIGN_IN_PAUSE * 2_u32.saturating_pow(count);
+                state.failure = Some(Failure {
+                    error: error.clone(),
+                    count: count + 1,
+                    until: Instant::now() + pause.min(LONGEST_SIGN_IN_PAUSE),
+                });
+                Err(error)
+            }
+        }
+    }
+
+    async fn sign_in(&self, id: u64) -> Result<Ready, Error> {
+        let mut config = self.config.clone();
+        let mut expires_at = None;
+        if let Some(program) = &self.program {
+            let credentials = program.sign_in().await?;
+            expires_at = credentials.expires_at;
+            credentials.add_to(&mut config.auth_info);
+        }
+        Ok(Ready {
+            client: build_client(&config, &self.protection)
+                .map_err(|error| Error::from_kube(error, &self.server()))?,
+            id,
+            expires_at,
+        })
+    }
+
+    /// Lets the next request sign in again.
+    async fn reject(&self, id: u64) {
+        let mut state = self.state.lock().await;
+        if let Some(ready) = &mut state.ready
+            && ready.id == id
+        {
+            ready.expires_at = Some(Timestamp::MIN);
+        }
+    }
+
+    /// Sends a request, and returns an answer with a successful status.
+    async fn send(&self, call: &Call, is_stream: bool) -> Result<Response<Body>, Error> {
+        let mut can_sign_in = self.program.is_some();
+        let mut repetitions = 0;
+        loop {
+            let ready = self.ready().await?;
+            let request = call.request(is_stream)?;
+            if call.is_change() {
+                record_change();
+            }
+            let response = match timeout(ANSWER_TIMEOUT, ready.client.send(request)).await {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => {
+                    let has_arrived = Error::has_arrived(&error);
+                    let error = Error::from_kube(error, &self.server());
+                    return Err(match has_arrived {
+                        true => call.doubt(error),
+                        false => error,
+                    });
+                }
+                Err(_) => return Err(call.doubt(self.no_answer())),
+            };
+            let status = response.status();
+            if status.is_success() {
+                return Ok(response);
+            }
+            // The API server did not run a rejected request, so a repetition is safe.
+            if status == StatusCode::UNAUTHORIZED {
+                self.reject(ready.id).await;
+                if std::mem::take(&mut can_sign_in) {
+                    continue;
+                }
+            }
+            // A caller of a change must see the answer. For example, 429 is the
+            // answer to an eviction that a disruption budget forbids.
+            if is_busy(status) && call.method == http::Method::GET && repetitions < BUSY_RETRIES {
+                let pause = requested_pause(&response)
+                    .unwrap_or(BUSY_PAUSE * 2_u32.pow(repetitions))
+                    .min(LONGEST_BUSY_PAUSE);
+                repetitions += 1;
+                sleep(pause).await;
+                continue;
+            }
+            let error = match self.collect(response).await {
+                Ok(body) => Error::from_response(status, &body),
+                Err(error) => error,
+            };
+            return Err(match is_undecided(status) {
+                true => call.doubt(error),
+                false => error,
+            });
+        }
+    }
+
+    /// Reads a complete answer.
+    async fn collect(&self, response: Response<Body>) -> Result<Vec<u8>, Error> {
+        let mut body = response.into_body();
+        let mut content = Vec::new();
+        while let Some(frame) = timeout(ANSWER_TIMEOUT, body.frame())
+            .await
+            .map_err(|_| self.no_answer())?
+        {
+            let frame = frame.map_err(|error| Error::from_kube(error, &self.server()))?;
+            if let Some(data) = frame.data_ref() {
+                content.extend_from_slice(data);
+            }
+        }
+        Ok(content)
+    }
+
+    /// Sends a request, and returns the complete answer.
+    pub async fn bytes(&self, call: &Call) -> Result<Vec<u8>, Error> {
+        let response = self.send(call, false).await?;
+        let content = self.collect(response).await;
+        content.map_err(|error| call.doubt(error))
+    }
+
+    /// Sends a request, and reads the answer as JSON.
+    pub async fn json<T: DeserializeOwned>(&self, call: &Call) -> Result<T, Error> {
+        let content = self.bytes(call).await?;
+        // The parser can quote the answer in its error, so the error stays here.
+        serde_json::from_slice(&content).map_err(|_| Error::UnknownResponse(call.path().to_owned()))
+    }
+
+    /// Sends a request, and reads the answer as a JSON value.
+    pub async fn value(&self, call: &Call) -> Result<Value, Error> {
+        self.json(call).await
+    }
+
+    /// Reads one object.
+    pub async fn object(&self, reference: &ObjectRef) -> Result<Object, Error> {
+        Object::new(self.value(&Call::get(reference.path())).await?)
+    }
+
+    /// Sends a request with an answer that continues.
+    pub async fn stream(&self, call: &Call) -> Result<Body, Error> {
+        self.send(call, true).await.map(Response::into_body)
+    }
+
+    /// Opens a connection to a container. The caller selects the kind.
+    pub async fn open<T, F>(
+        &self,
+        namespace: &str,
+        open: impl Fn(Api<Pod>) -> F,
+    ) -> Result<T, Error>
+    where
+        F: Future<Output = kube::Result<T>>,
+    {
+        let mut can_sign_in = self.program.is_some();
+        loop {
+            let ready = self.ready().await?;
+            let pods = Api::namespaced(ready.client, namespace);
+            let result = timeout(ANSWER_TIMEOUT, open(pods))
+                .await
+                .map_err(|_| self.no_answer())?
+                .map_err(|error| Error::from_kube(error, &self.server()));
+            if let Err(Error::Unauthorized) = result {
+                self.reject(ready.id).await;
+                if std::mem::take(&mut can_sign_in) {
+                    continue;
+                }
+            }
+            return result;
+        }
+    }
+
+    fn no_answer(&self) -> Error {
+        Error::Unreachable {
+            server: self.server(),
+            message: "the API server does not answer".to_owned(),
+        }
+    }
+}
+
+fn is_busy(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS
+            | StatusCode::SERVICE_UNAVAILABLE
+            | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+/// Returns whether the sender of an answer stopped waiting for the API server, which
+/// can still run the request.
+fn is_undecided(status: StatusCode) -> bool {
+    matches!(
+        status,
+        StatusCode::BAD_GATEWAY | StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+fn requested_pause(response: &Response<Body>) -> Option<Duration> {
+    let seconds = response.headers().get(header::RETRY_AFTER)?;
+    Some(Duration::from_secs(seconds.to_str().ok()?.parse().ok()?))
+}
+
+/// Builds a client. The kube crate can build one, too, but without the checks of
+/// silent connections and without the protection.
+fn build_client(config: &kube::Config, protection: &Protection) -> kube::Result<kube::Client> {
+    set_cryptography();
+    let mut connector = HttpConnector::new();
+    connector.enforce_http(false);
+    connector.set_nodelay(true);
+    connector.set_connect_timeout(Some(CONNECT_TIMEOUT));
+    connector.set_keepalive(Some(KEEPALIVE_TIME));
+    connector.set_keepalive_interval(Some(KEEPALIVE_INTERVAL));
+    connector.set_keepalive_retries(Some(KEEPALIVE_RETRIES));
+
+    let Some(proxy) = &config.proxy_url else {
+        return finish_client(connector, config, protection);
+    };
+    match proxy.scheme_str() {
+        Some("http") => {
+            let mut tunnel = Tunnel::new(proxy.clone(), connector);
+            if let Some(credentials) = proxy_credentials(proxy) {
+                tunnel = tunnel.with_auth(credentials);
+            }
+            finish_client(tunnel, config, protection)
+        }
+        Some("socks5" | "socks5h") => {
+            finish_client(SocksV5::new(proxy.clone(), connector), config, protection)
+        }
+        _ => Err(kube::Error::ProxyProtocolUnsupported {
+            proxy_url: Box::new(proxy.clone()),
+        }),
+    }
+}
+
+/// Selects the cryptography of all TLS connections. If the app contains a second
+/// implementation, rustls cannot choose one, and ends the process.
+fn set_cryptography() {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        #[expect(deprecated, reason = "the other implementation needs a C library")]
+        let provider = rustls::crypto::ring::default_provider();
+        // An error means that another thread was faster.
+        let _ = provider.install_default();
+    }
+}
+
+/// Returns the user name and the password in the address of a proxy.
+fn proxy_credentials(proxy: &http::Uri) -> Option<HeaderValue> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let (credentials, _) = proxy.authority()?.as_str().rsplit_once('@')?;
+    let decoded: Vec<u8> = percent_encoding::percent_decode_str(credentials).collect();
+    let mut value = HeaderValue::from_str(&format!("Basic {}", STANDARD.encode(decoded))).ok()?;
+    value.set_sensitive(true);
+    Some(value)
+}
+
+fn finish_client<C>(
+    connector: C,
+    config: &kube::Config,
+    protection: &Protection,
+) -> kube::Result<kube::Client>
+where
+    HttpsConnector<C>: Connect + Clone + Send + Sync + 'static,
+{
+    let connector = config.rustls_https_connector_with_connector(connector)?;
+    let client = HttpClient::builder(TokioExecutor::new())
+        .pool_timer(TokioTimer::new())
+        .pool_idle_timeout(IDLE_TIMEOUT)
+        .build::<_, Body>(connector);
+    let protection = protection.clone();
+    let service = ServiceBuilder::new()
+        .filter(move |request| protection.check(request))
+        .layer(config.base_uri_layer())
+        .layer(DecompressionLayer::new())
+        .option_layer(config.auth_layer()?)
+        .layer(config.extra_headers_layer()?)
+        .map_err(BoxError::from)
+        .service(client);
+    Ok(kube::Client::new(service, &config.default_namespace))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt as _,
+        sync::atomic::{AtomicU32, Ordering},
+        thread,
+    };
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::{
+        Cluster, Control, Query, ResourceType, WatchState,
+        engine::Engine,
+        testing::{FakeServer, environment, eventually, log_messages, next, write_context},
+    };
+
+    /// Connects with a program that returns the tokens `token-1`, `token-2`, and so
+    /// on. The file `fail` in the folder of the server lets the program fail.
+    fn connect(server: &FakeServer) -> Cluster {
+        let folder = server.folder.path();
+        let path = folder.join("get-token");
+        let script = r#"#!/bin/sh
+cd "$(dirname "$0")"
+echo run >> runs
+if [ -e fail ]; then echo 'session hunter2 has expired' >&2; exit 1; fi
+printf '{"status": {"token": "token-%d"}}' "$(wc -l < runs)"
+"#;
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        server.connect_as(&json!({"exec": {
+            "apiVersion": "client.authentication.k8s.io/v1",
+            "command": path,
+            "interactiveMode": "Never",
+        }}))
+    }
+
+    fn runs(server: &FakeServer) -> usize {
+        let runs = fs::read_to_string(server.folder.path().join("runs"));
+        runs.unwrap_or_default().lines().count()
+    }
+
+    fn list(cluster: &Cluster) -> Result<usize, Error> {
+        let pods = cluster.objects(
+            &ResourceType::pods(),
+            &Query::default(),
+            &Control::default(),
+        )?;
+        Ok(pods.len())
+    }
+
+    fn unauthorized() -> Value {
+        json!({"kind": "Status", "message": "Unauthorized"})
+    }
+
+    #[test]
+    fn a_rejected_token_leads_to_one_new_sign_in() {
+        let server =
+            FakeServer::start(
+                |request, answer| match request.headers["authorization"].as_str() {
+                    "Bearer token-2" => answer.json(200, &json!({"metadata": {}, "items": []})),
+                    _ => answer.json(401, &unauthorized()),
+                },
+            );
+        let cluster = connect(&server);
+        assert_eq!(runs(&server), 1);
+        // Parallel requests share the new token.
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| assert_eq!(list(&cluster), Ok(0)));
+            }
+        });
+        assert_eq!(runs(&server), 2);
+        assert_eq!(list(&cluster), Ok(0));
+        assert_eq!(runs(&server), 2);
+    }
+
+    #[test]
+    fn a_user_without_an_access_gets_an_error() {
+        let server = FakeServer::start(|_, answer| answer.json(401, &unauthorized()));
+        let cluster = connect(&server);
+        assert_eq!(list(&cluster), Err(Error::Unauthorized));
+        assert_eq!((runs(&server), server.requests().len()), (2, 2));
+    }
+
+    #[test]
+    fn a_failed_sign_in_waits_for_the_user() {
+        log_messages();
+        let is_valid = std::sync::Arc::new(AtomicU32::new(1));
+        let server = FakeServer::start({
+            let is_valid = is_valid.clone();
+            move |request, mut answer| match is_valid.load(Ordering::SeqCst) {
+                0 => answer.json(401, &unauthorized()),
+                _ if request.is_watch() => {
+                    answer.start();
+                    answer.wait_for_close();
+                }
+                _ => answer.json(
+                    200,
+                    &json!({"metadata": {"resourceVersion": "1"}, "items": []}),
+                ),
+            }
+        });
+        let cluster = connect(&server);
+        let mut updates = cluster.watch_objects(&ResourceType::pods(), &Query::default());
+        let mut wait = |check: &dyn Fn(&WatchState) -> bool| {
+            while !check(&next(&mut updates).unwrap().state) {}
+        };
+        wait(&|state| *state == WatchState::Live);
+
+        // The session ends during the watch.
+        let fail = server.folder.path().join("fail");
+        fs::write(&fail, "").unwrap();
+        is_valid.store(0, Ordering::SeqCst);
+        cluster.reconnect();
+        wait(&|state| {
+            matches!(state, WatchState::Interrupted(error @ Error::Authentication { .. })
+                if error.to_string().contains("hunter2"))
+        });
+        // The watch tries again, but the program can open a browser each time.
+        assert!(list(&cluster).is_err());
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(runs(&server), 2);
+        let messages = log_messages();
+        assert!(messages.contains("The watch of /api/v1/pods waits"));
+        assert!(!messages.contains("hunter2") && !messages.contains("token-"));
+
+        // The user signed in, and asks for another attempt.
+        fs::remove_file(&fail).unwrap();
+        is_valid.store(1, Ordering::SeqCst);
+        cluster.reconnect();
+        wait(&|state| *state == WatchState::Live);
+        assert_eq!(runs(&server), 3);
+    }
+
+    #[test]
+    fn only_a_question_repeats_for_a_busy_server() {
+        let count = AtomicU32::new(0);
+        let server = FakeServer::start(move |request, answer| {
+            if request.method == "POST" {
+                assert_eq!(request.body, br#"{"a":1}"#);
+                answer.json(503, &json!({"kind": "Status", "message": "busy"}));
+            } else if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                answer.json(429, &json!({"kind": "Status", "message": "busy"}));
+            } else {
+                answer.json(200, &json!({"metadata": {}, "items": []}));
+            }
+        });
+        let cluster = server.connect();
+        assert_eq!(list(&cluster), Ok(0));
+        let call = Call::post("/api/v1/pods", &json!({"a": 1}));
+        let result = cluster.run(&Control::default(), cluster.engine.connection.value(&call));
+        assert!(matches!(result, Err(Error::Rejected { code: 503, .. })));
+        let posts = server.requests();
+        let posts = posts.iter().filter(|request| request.method == "POST");
+        assert_eq!(posts.count(), 1);
+    }
+
+    #[test]
+    fn a_change_without_an_answer_can_be_in_effect() {
+        let server = FakeServer::start(|request, mut answer| match request.path.as_str() {
+            "/closed" => drop(answer),
+            "/half" => {
+                answer.start();
+                answer.send("{");
+            }
+            "/late" => answer.json(504, &json!({"kind": "Status", "message": "too late"})),
+            _ => answer.json(422, &json!({"kind": "Status", "message": "not valid"})),
+        });
+        let cluster = server.connect();
+        let run = |call: &Call| {
+            let work = cluster.engine.connection.value(call);
+            cluster.run(&Control::default(), work).unwrap_err()
+        };
+        let change = |path: &str| Call::post(path, &json!({"a": 1}));
+        for path in ["/closed", "/half"] {
+            let error = run(&change(path));
+            assert!(
+                matches!(&error, Error::Unconfirmed(error)
+                    if matches!(**error, Error::Unreachable { .. })),
+                "{path}: {error:?}"
+            );
+            // A question changes nothing.
+            for question in [Call::get(path), change(path).dry_run(true)] {
+                let error = run(&question);
+                assert!(matches!(error, Error::Unreachable { .. }), "{error:?}");
+            }
+        }
+        let error = run(&change("/late"));
+        assert!(error.to_string().contains("can be in effect"), "{error}");
+        assert!(error.to_string().contains("too late"), "{error}");
+        // The API server refused this change.
+        assert!(matches!(run(&change("/invalid")), Error::Invalid(_)));
+
+        // No server listens at this address, so the change did not start.
+        let folder = server.folder.path();
+        let context = write_context(folder, "http://127.0.0.1:1", &json!({}));
+        let engine = Engine::start(&context, &environment(folder), false).unwrap();
+        let error = engine.run(
+            &Control::default(),
+            engine.connection.value(&change("/closed")),
+        );
+        assert!(matches!(error, Err(Error::Unreachable { .. })), "{error:?}");
+    }
+
+    #[test]
+    fn a_canceled_change_can_be_in_effect() {
+        let server = FakeServer::start(|_, answer| answer.wait_for_close());
+        let cluster = server.connect();
+        let cancel_after_start = |call: Call| {
+            let control = Control::default();
+            let count = server.requests().len();
+            thread::scope(|scope| {
+                let request =
+                    scope.spawn(|| cluster.run(&control, cluster.engine.connection.value(&call)));
+                eventually("the request", || {
+                    (server.requests().len() > count).then_some(())
+                });
+                control.cancel();
+                request.join().unwrap().unwrap_err()
+            })
+        };
+        let change = Call::delete("/api/v1/pods/a", &json!({}));
+        assert_eq!(
+            cancel_after_start(change),
+            Error::Unconfirmed(Box::new(Error::Canceled))
+        );
+        let question = Call::post("/api/v1/pods", &json!({})).dry_run(true);
+        assert_eq!(cancel_after_start(question), Error::Canceled);
+    }
+
+    #[test]
+    fn a_canceled_request_closes_its_connection() {
+        let server = FakeServer::start(|_, answer| answer.wait_for_close());
+        let cluster = server.connect();
+        let control = Control::default();
+        thread::scope(|scope| {
+            let request = scope.spawn(|| {
+                cluster.object(
+                    &crate::ObjectRef::new(ResourceType::pods(), Some("a"), "b"),
+                    &control,
+                )
+            });
+            eventually("the request", || {
+                (server.requests().len() == 1).then_some(())
+            });
+            control.cancel();
+            assert_eq!(request.join().unwrap(), Err(Error::Canceled));
+        });
+    }
+}

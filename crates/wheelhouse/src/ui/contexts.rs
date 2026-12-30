@@ -1,0 +1,351 @@
+//! The list of contexts, which is the first page.
+
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context as ViewContext, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex,
+        input::{Input, InputEvent, InputState},
+        v_flex,
+    },
+    div,
+    prelude::FluentBuilder as _,
+    px,
+};
+use jiff::Timestamp;
+use wheelhouse_core::Context;
+
+use super::{
+    Shell,
+    elements::{
+        NO_VERIFICATION, Placeholder, banner, caption, code, icon_button, no_verification_mark,
+        plain, reading, scroll_area,
+    },
+};
+use crate::{
+    assets::IconName,
+    engine::ContextGroup,
+    format,
+    settings::Settings,
+    theme::{BODY, CAPTION, TITLE, mark},
+};
+
+const WIDTH: f32 = 880.;
+const SEARCH_WIDTH: f32 = 240.;
+const ROW_HEIGHT: f32 = 52.;
+
+pub struct ContextsPage {
+    shell: WeakEntity<Shell>,
+    search: Entity<InputState>,
+    scroll: ScrollHandle,
+    _search_events: Subscription,
+}
+
+impl Focusable for ContextsPage {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.search.focus_handle(cx)
+    }
+}
+
+impl ContextsPage {
+    pub fn new(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut ViewContext<Self>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search contexts"));
+        Self {
+            shell,
+            _search_events: cx.subscribe_in(&search, window, Self::handle),
+            search,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    pub fn find(&self, window: &mut Window, cx: &mut ViewContext<Self>) {
+        self.search
+            .update(cx, |search, cx| search.focus(window, cx));
+    }
+
+    fn handle(
+        &mut self,
+        _: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut ViewContext<Self>,
+    ) {
+        match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => {
+                let first = self
+                    .groups(cx)
+                    .into_iter()
+                    .find_map(|(_, contexts)| contexts.ok()?.into_iter().next());
+                if let Some(context) = first {
+                    self.open(context, window, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open(&self, context: Context, window: &mut Window, cx: &mut ViewContext<Self>) {
+        let shell = self.shell.clone();
+        // The shell renders this page, so it cannot change during the event.
+        window.defer(cx, move |window, cx| {
+            let _ = shell.update(cx, |shell, cx| shell.open(&context, window, cx));
+        });
+    }
+
+    /// Returns the groups with the contexts that match the search.
+    #[allow(
+        clippy::type_complexity,
+        reason = "the type has one use, and a name would only repeat the documentation"
+    )]
+    fn groups(
+        &self,
+        cx: &App,
+    ) -> Vec<(ContextGroup, Result<Vec<Context>, wheelhouse_core::Error>)> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        let Some(shell) = self.shell.upgrade() else {
+            return Vec::new();
+        };
+        let groups = shell.read(cx).groups.iter().map(|group| {
+            let contexts = group.contexts.clone().map(|contexts| {
+                let matches = |context: &Context| {
+                    context.name.to_lowercase().contains(&query)
+                        || context.server.to_lowercase().contains(&query)
+                };
+                contexts.into_iter().filter(matches).collect()
+            });
+            (group.clone(), contexts)
+        });
+        groups.collect()
+    }
+
+    fn render_context(
+        &self,
+        index: (usize, usize),
+        context: Context,
+        cx: &mut ViewContext<Self>,
+    ) -> impl IntoElement + use<> {
+        let values = Settings::get(cx);
+        let id = context.id();
+        let is_protected = values.is_protected(&context);
+        let used_at = values
+            .contexts
+            .get(&id)
+            .and_then(|values| Timestamp::from_second(values.used_at?).ok());
+        let color = mark(usize::from(values.color(&id)), cx);
+        let theme = cx.theme();
+        let (hover, active) = (theme.list_hover, theme.muted);
+        let sign_in = match &context.program {
+            Some(program) => format!("Signs in with {program}"),
+            None => "Signs in with the kubeconfig".to_owned(),
+        };
+        let server = if context.server.is_empty() {
+            "No address in the kubeconfig".to_owned()
+        } else {
+            context.server.clone()
+        };
+        let warning = context.skips_verification.then_some(NO_VERIFICATION);
+        let label = [format!("Connect to {}", context.name)]
+            .into_iter()
+            .chain(warning.map(str::to_owned));
+        let label = label.collect::<Vec<_>>().join(", ");
+        h_flex()
+            .id(("context", index.0 * 10_000 + index.1))
+            .test_support()
+            .role(Role::Button)
+            .aria_label(label)
+            .focusable()
+            .tab_stop(true)
+            .h(px(ROW_HEIGHT))
+            .px_3()
+            .gap_3()
+            .rounded(theme.radius)
+            .hover(|this| this.bg(hover))
+            .active(|this| this.bg(active))
+            .focus_visible(|this| this.bg(hover))
+            .child(div().flex_none().w_1().h_6().rounded_full().bg(color))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_size(BODY)
+                            .child(div().truncate().font_medium().child(context.name.clone()))
+                            .when(context.is_current, |this| {
+                                this.child(caption("default in the terminal", cx))
+                            })
+                            .when_some(warning, |this, warning| {
+                                this.child(no_verification_mark(cx))
+                                    .child(caption(warning, cx))
+                            }),
+                    )
+                    .child(
+                        code(server, cx)
+                            .truncate()
+                            .text_size(CAPTION)
+                            .text_color(theme.muted_foreground),
+                    ),
+            )
+            .child(caption(sign_in, cx).w_48().flex_none())
+            .child(
+                h_flex()
+                    .w_24()
+                    .flex_none()
+                    .gap_1()
+                    .when(is_protected, |this| {
+                        this.child(
+                            Icon::new(IconName::Lock)
+                                .xsmall()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(caption("Protected", cx))
+                    }),
+            )
+            .child(
+                caption(
+                    used_at.map_or_else(
+                        || "Not used yet".to_owned(),
+                        |time| format::ago(time, Timestamp::now()),
+                    ),
+                    cx,
+                )
+                .w_24()
+                .flex_none()
+                .text_right(),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open(context.clone(), window, cx);
+            }))
+    }
+
+    fn render_groups(&self, cx: &mut ViewContext<Self>) -> Vec<AnyElement> {
+        let groups = self.groups(cx);
+        let has_several = groups.len() > 1;
+        let mut elements = Vec::new();
+        for (position, (group, contexts)) in groups.into_iter().enumerate() {
+            let files: Vec<String> = group.files.iter().map(|file| format::path(file)).collect();
+            let is_added = position > 0;
+            if has_several {
+                let added = group.files.clone();
+                elements.push(
+                    h_flex()
+                        .h_8()
+                        .mt_3()
+                        .px_3()
+                        .gap_2()
+                        .child(caption(files.join(", "), cx).flex_1().min_w_0().truncate())
+                        .when(is_added, |this| {
+                            this.child(
+                                icon_button(
+                                    ("remove-file", position),
+                                    IconName::X,
+                                    "Remove the file from Wheelhouse",
+                                )
+                                .xsmall()
+                                .on_click(move |_, _, cx| {
+                                    Settings::update(cx, |values| {
+                                        values.files.retain(|file| !added.contains(file));
+                                    });
+                                }),
+                            )
+                        })
+                        .into_any_element(),
+                );
+            }
+            match contexts {
+                Ok(contexts) => {
+                    elements.extend(contexts.into_iter().enumerate().map(|(index, context)| {
+                        self.render_context((position, index), context, cx)
+                            .into_any_element()
+                    }))
+                }
+                Err(error) => elements.push(
+                    banner(IconName::TriangleAlert, cx.theme().red, plain(&error), cx)
+                        .into_any_element(),
+                ),
+            }
+        }
+        elements
+    }
+}
+
+impl Render for ContextsPage {
+    fn render(&mut self, _: &mut Window, cx: &mut ViewContext<Self>) -> impl IntoElement {
+        let Some(shell) = self.shell.upgrade() else {
+            return div().into_any_element();
+        };
+        let (is_reading, has_groups, has_contexts) = {
+            let shell = shell.read(cx);
+            let has_problem = shell.groups.iter().any(|group| group.contexts.is_err());
+            (
+                shell.is_reading,
+                !shell.groups.is_empty(),
+                has_problem || shell.known_contexts().next().is_some(),
+            )
+        };
+        if is_reading && !has_groups {
+            return reading("Reading the kubeconfig files…", cx).into_any_element();
+        }
+        let add = |id: &'static str| {
+            let shell = self.shell.clone();
+            Button::new(id)
+                .small()
+                .icon(Icon::new(IconName::Plus))
+                .label("Add a kubeconfig file…")
+                .on_click(move |_, _, cx| {
+                    let _ = shell.update(cx, |shell, cx| shell.choose_file(cx));
+                })
+        };
+        if !has_contexts {
+            return Placeholder::new(IconName::ShipWheel, "No clusters yet")
+                .explanation(
+                    "Wheelhouse reads ~/.kube/config and the files in KUBECONFIG. \
+                     It found no context there. Add the kubeconfig file of a cluster to start.",
+                )
+                .action(add("add-first-file").primary())
+                .render(cx)
+                .into_any_element();
+        }
+        let rows = self.render_groups(cx);
+        let is_empty = rows.is_empty();
+        let content = v_flex()
+            .mx_auto()
+            .w_full()
+            .max_w(px(WIDTH))
+            .px_4()
+            .pt_10()
+            .pb_8()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .px_3()
+                    .pb_4()
+                    .child(
+                        div()
+                            .id("contexts-title")
+                            .role(Role::Heading)
+                            .flex_1()
+                            .text_size(TITLE)
+                            .font_semibold()
+                            .child("Contexts"),
+                    )
+                    .child(
+                        div()
+                            .w(px(SEARCH_WIDTH))
+                            .child(Input::new(&self.search).small()),
+                    )
+                    .child(add("add-file").outline()),
+            )
+            .children(rows)
+            .when(is_empty, |this| {
+                this.child(caption("No context matches the search", cx).px_3().py_4())
+            });
+        scroll_area("contexts", &self.scroll, |area| area.child(content)).into_any_element()
+    }
+}
