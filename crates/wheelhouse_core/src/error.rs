@@ -116,6 +116,20 @@ pub enum Error {
         /// The time that the provider requests.
         pause: Option<Duration>,
     },
+    /// The identity provider of the user has an internal problem. The sign-in of the user
+    /// stays valid.
+    #[error(
+        "{provider} answered with the HTTP status {code}. Wait for {}, and try again",
+        in_words(*.pause)
+    )]
+    ProviderFailed {
+        /// The name of the identity provider.
+        provider: String,
+        /// The HTTP status.
+        code: u16,
+        /// The time that the provider requests.
+        pause: Option<Duration>,
+    },
     /// The certificate of the API server is not trusted.
     #[error(
         "The certificate of {server} is not trusted: {message}. \
@@ -237,7 +251,9 @@ impl Error {
     pub(crate) fn is_temporary(&self) -> bool {
         match self {
             Self::Unconfirmed(error) => error.is_temporary(),
-            Self::Unreachable { .. } | Self::ProviderBusy { .. } => true,
+            Self::Unreachable { .. } | Self::ProviderBusy { .. } | Self::ProviderFailed { .. } => {
+                true
+            }
             Self::Rejected { code, .. } => [
                 StatusCode::TOO_MANY_REQUESTS,
                 StatusCode::BAD_GATEWAY,

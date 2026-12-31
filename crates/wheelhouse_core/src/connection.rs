@@ -98,6 +98,21 @@ struct State {
     sign_ins: u64,
 }
 
+impl State {
+    /// Returns the present credentials until their end if their renewal failed for a short
+    /// time. The renewal starts before the end, so the credentials can be valid.
+    fn rest(&self, error: &Error) -> Result<Ready, Error> {
+        let present = self.ready.as_ref().filter(|ready| {
+            let lifetime = ready.lifetime;
+            lifetime.is_some_and(|lifetime| lifetime.expires_at > Timestamp::now())
+        });
+        match present {
+            Some(ready) if error.is_temporary() => Ok(ready.clone()),
+            _ => Err(error.clone()),
+        }
+    }
+}
+
 /// The settings of the kubeconfig for the connection and the user.
 struct Login {
     /// The settings without the credentials of the program.
@@ -231,7 +246,7 @@ impl Connection {
                 // The user signed in with another program, so the old failure has no meaning.
                 self.failures.store(0, Ordering::Relaxed);
             } else if Instant::now() < failure.until {
-                return Err(failure.error.clone());
+                return state.rest(&failure.error);
             }
         }
         state.sign_ins += 1;
@@ -249,7 +264,7 @@ impl Connection {
                     user,
                     until: Instant::now() + pause.min(LONGEST_SIGN_IN_PAUSE),
                 });
-                Err(error)
+                state.rest(&error)
             }
         }
     }

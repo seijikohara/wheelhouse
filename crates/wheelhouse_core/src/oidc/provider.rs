@@ -137,11 +137,19 @@ async fn send(
     let response = client.request(request).await;
     let response = response.map_err(|error| unreachable(settings, &error))?;
     let status = response.status();
-    // The status says nothing about the refresh token, so a new sign-in is not necessary.
+    // Both answers say nothing about the refresh token, so a new sign-in is not necessary.
+    let pause = requested_pause(response.headers());
     if status == StatusCode::TOO_MANY_REQUESTS {
         return Err(Error::ProviderBusy {
             provider: name(settings),
-            pause: requested_pause(response.headers()),
+            pause,
+        });
+    }
+    if status.is_server_error() {
+        return Err(Error::ProviderFailed {
+            provider: name(settings),
+            code: status.as_u16(),
+            pause,
         });
     }
     let body = response.into_body().collect().await;

@@ -808,7 +808,7 @@ mod tests {
         );
         *provider.failure.lock().unwrap() = Some((500, "0"));
         let error = uninstall(&cluster, None);
-        assert!(matches!(error, Error::Authentication { .. }), "{error:?}");
+        assert!(error.is_temporary(), "{error:?}");
     }
 
     #[test]
@@ -914,23 +914,56 @@ mod tests {
             let (environment, control) = (environment(folder), Control::default());
             Cluster::connect(&context, &environment, false, &control)
         };
-        for (pause, advice) in [("90", "Wait for 90 seconds"), ("", "Wait for some time")] {
-            *provider.failure.lock().unwrap() = Some((429, pause));
+        let answers = [
+            (429, "90", "is busy. Wait for 90 seconds"),
+            (429, "", "is busy. Wait for some time"),
+            (
+                500,
+                "",
+                "answered with the HTTP status 500. Wait for some time",
+            ),
+            (
+                503,
+                "90",
+                "answered with the HTTP status 503. Wait for 90 seconds",
+            ),
+        ];
+        for (code, pause, text) in answers {
+            *provider.failure.lock().unwrap() = Some((code, pause));
             let error = connect().unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                format!(
-                    "The identity provider {} is busy. {advice}, and try again",
-                    provider.address
-                )
-            );
+            let name = format!("The identity provider {}", provider.address);
+            assert_eq!(error.to_string(), format!("{name} {text}, and try again"));
             assert!(error.is_temporary());
         }
         // The app does not ask a busy provider in another way.
-        assert_eq!(provider.requests(), 2);
+        assert_eq!(provider.requests(), answers.len());
         // The refresh token stays valid.
         *provider.failure.lock().unwrap() = None;
         assert_eq!(read(&connect().unwrap(), &server), Ok(token("1", FOREVER)));
+    }
+
+    #[test]
+    fn a_failed_provider_does_not_end_the_present_token() {
+        let Some(folder) = certificates("a_failed_provider_does_not_end_the_present_token") else {
+            return;
+        };
+        let provider = start_provider(&folder, FOREVER);
+        *provider.failure.lock().unwrap() = Some((503, "90"));
+        let server = start_server();
+        // The app renews the token of a kubeconfig 60 seconds before its end.
+        let renewal = Timestamp::now().as_second() + 5;
+        let present = token("present", renewal + 60);
+        let mut user = user(&provider, "refresh-1");
+        user["auth-provider"]["config"]["id-token"] = json!(present);
+        let cluster = server.connect_as(&user);
+        eventually("the time of the renewal", || {
+            (Timestamp::now().as_second() >= renewal).then_some(())
+        });
+        // The second request does not ask the provider again.
+        for _ in 0..2 {
+            assert_eq!(read(&cluster, &server).as_ref(), Ok(&present));
+            assert_eq!(provider.requests(), 1);
+        }
     }
 
     #[test]
