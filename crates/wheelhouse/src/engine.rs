@@ -8,11 +8,12 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use futures_util::{StreamExt as _, stream::BoxStream};
 use jiff::Timestamp;
 use wheelhouse_core::{
-    Action, Change, Changed, Cluster, ClusterVersion, Context, Control, DebugOptions, DrainOptions,
-    DrainPlan, DrainProgress, Error, Event, ForwardStatus, KubeconfigSource, LogQuery, LogUpdate,
-    Measurement, Namespaces, Object, ObjectRef, Permissions, Query, Release, ReleaseContent,
-    Resource, ResourceType, ReviewedChange, Revision, Row, Shell, ShellEnvironment, ShellEvent,
-    ShellOptions, Update, WindowSize,
+    Action, Change, Changed, Check, Cluster, ClusterVersion, Context, Control, DebugOptions,
+    DrainOptions, DrainPlan, DrainProgress, Error, Event, ForwardStatus, KubeconfigSource,
+    LogQuery, LogUpdate, Measurement, Namespaces, Object, ObjectRef, Permissions, Query, Release,
+    ReleaseContent, ReleaseUpgrade, Releases, Resource, ResourceType, ReviewedChange,
+    ReviewedUpgrade, Revision, Row, Shell, ShellEnvironment, ShellEvent, ShellOptions, Update,
+    WindowSize,
 };
 
 /// A stream that ends its work on drop.
@@ -94,10 +95,17 @@ pub trait Api: Send + Sync + 'static {
         control: &Control,
     ) -> Result<(SocketAddr, Stream<ForwardStatus>), Error>;
     fn events(&self, object: &Object, control: &Control) -> Result<Vec<Event>, Error>;
-    fn preview(&self, change: &Change, control: &Control) -> Result<ReviewedChange, Error>;
+    /// Returns the effect of each change in the same order.
+    fn preview(
+        &self,
+        changes: &[Change],
+        control: &Control,
+    ) -> Result<Vec<Result<ReviewedChange, Error>>, Error>;
     fn perform(&self, reviewed: &ReviewedChange, control: &Control) -> Result<Vec<Changed>, Error>;
     fn revisions(&self, object: &ObjectRef, control: &Control) -> Result<Vec<Revision>, Error>;
     fn pods_to_drain(&self, node: &str, control: &Control) -> Result<DrainPlan, Error>;
+    /// Returns the answer to the eviction of each pod in the same order.
+    fn check_evictions(&self, plan: &DrainPlan, control: &Control) -> Result<Vec<Check>, Error>;
     fn drain(
         &self,
         plan: &DrainPlan,
@@ -114,7 +122,7 @@ pub trait Api: Send + Sync + 'static {
     ) -> Result<bool, Error>;
     fn measure_nodes(&self, control: &Control) -> Result<Vec<Measurement>, Error>;
     fn measure_pods(&self, query: &Query, control: &Control) -> Result<Vec<Measurement>, Error>;
-    fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Vec<Release>, Error>;
+    fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Releases, Error>;
     fn release_history(&self, release: &Release, control: &Control) -> Result<Vec<Release>, Error>;
     fn release_content(
         &self,
@@ -122,8 +130,31 @@ pub trait Api: Send + Sync + 'static {
         control: &Control,
     ) -> Result<ReleaseContent, Error>;
     fn has_helm(&self) -> bool;
-    fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error>;
-    fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error>;
+    /// `accepted_end` is the end of the sign-in that the user accepted after
+    /// [`Error::SignInEnds`].
+    fn roll_back_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error>;
+    fn uninstall_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error>;
+    fn preview_upgrade(
+        &self,
+        upgrade: &ReleaseUpgrade,
+        control: &Control,
+    ) -> Result<ReviewedUpgrade, Error>;
+    fn upgrade_release(
+        &self,
+        reviewed: &ReviewedUpgrade,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error>;
 }
 
 /// Finds the clusters with the settings of the login shell.
@@ -266,8 +297,12 @@ impl Api for Cluster {
         self.events(object, control)
     }
 
-    fn preview(&self, change: &Change, control: &Control) -> Result<ReviewedChange, Error> {
-        self.preview(change, control)
+    fn preview(
+        &self,
+        changes: &[Change],
+        control: &Control,
+    ) -> Result<Vec<Result<ReviewedChange, Error>>, Error> {
+        self.preview_all(changes, control)
     }
 
     fn perform(&self, reviewed: &ReviewedChange, control: &Control) -> Result<Vec<Changed>, Error> {
@@ -280,6 +315,10 @@ impl Api for Cluster {
 
     fn pods_to_drain(&self, node: &str, control: &Control) -> Result<DrainPlan, Error> {
         self.pods_to_drain(node, control)
+    }
+
+    fn check_evictions(&self, plan: &DrainPlan, control: &Control) -> Result<Vec<Check>, Error> {
+        self.check_evictions(plan, control)
     }
 
     fn drain(
@@ -313,7 +352,7 @@ impl Api for Cluster {
         self.measure_pods(query, control)
     }
 
-    fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Vec<Release>, Error> {
+    fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Releases, Error> {
         self.releases(namespaces, control)
     }
 
@@ -333,11 +372,38 @@ impl Api for Cluster {
         self.has_helm()
     }
 
-    fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
-        self.roll_back_release(release, control)
+    fn roll_back_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.roll_back_release(release, accepted_end, control)
     }
 
-    fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
-        self.uninstall_release(release, control)
+    fn uninstall_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.uninstall_release(release, accepted_end, control)
+    }
+
+    fn preview_upgrade(
+        &self,
+        upgrade: &ReleaseUpgrade,
+        control: &Control,
+    ) -> Result<ReviewedUpgrade, Error> {
+        self.preview_upgrade(upgrade, control)
+    }
+
+    fn upgrade_release(
+        &self,
+        reviewed: &ReviewedUpgrade,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.upgrade_release(reviewed, accepted_end, control)
     }
 }

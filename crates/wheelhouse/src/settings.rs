@@ -56,6 +56,9 @@ pub struct Values {
     pub shows_log_times: bool,
     /// The seconds between two measurements of the resource usage.
     pub metrics_interval: u32,
+    /// Whether ⌥ types the symbols of the keyboard layout in a shell. It is the
+    /// Meta key otherwise.
+    pub option_types_symbols: bool,
     /// The forwarded ports of the previous start.
     pub forwards: Vec<SavedForward>,
 }
@@ -72,6 +75,9 @@ pub struct ContextValues {
     pub used_at: Option<i64>,
     /// The namespaces of the last use. An empty list means all namespaces.
     pub namespaces: Option<Vec<String>>,
+    /// The locations of the charts by the storage, the namespace, and the name of the
+    /// release, such as `secret/shop/web`. No release contains the location of its chart.
+    pub charts: BTreeMap<String, String>,
 }
 
 /// A forwarded port that the user can start again.
@@ -106,6 +112,7 @@ impl Default for Values {
             wraps_logs: false,
             shows_log_times: true,
             metrics_interval: METRICS_INTERVALS[1],
+            option_types_symbols: false,
             forwards: Vec::new(),
         }
     }

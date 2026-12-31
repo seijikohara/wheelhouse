@@ -3,7 +3,8 @@
 use std::{
     env,
     ffi::OsString,
-    path::{Path, PathBuf},
+    io,
+    path::{self, Path, PathBuf},
 };
 
 use kube::config::{self, KubeConfigOptions, Kubeconfig, KubeconfigError};
@@ -104,9 +105,11 @@ impl KubeconfigSource {
         Ok(contexts.collect())
     }
 
-    /// Returns the value of `KUBECONFIG` that selects the files.
+    /// Returns the value of `KUBECONFIG` that selects the files in every working folder.
     pub(crate) fn variable(&self) -> Result<OsString, Error> {
-        env::join_paths(&self.paths).map_err(|error| Error::NotPossible(error.to_string()))
+        let paths = self.paths.iter().map(path::absolute);
+        let paths = paths.collect::<io::Result<Vec<_>>>()?;
+        env::join_paths(paths).map_err(|error| Error::NotPossible(error.to_string()))
     }
 
     fn read(&self) -> Result<Kubeconfig, Error> {

@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    Content, DrainOptions, Object, Propagation, ReviewedChange, ShellOptions, testing::PATIENCE,
+    Check, Content, DrainOptions, DrainPlan, Object, Propagation, ReviewedChange, ShellOptions,
+    testing::PATIENCE,
 };
 
 fn deployments() -> ResourceType {
@@ -34,6 +35,7 @@ fn apply(yaml: &str, is_forced: bool) -> Change {
     Change::Apply {
         objects: Object::parse_manifest(yaml).unwrap(),
         is_forced,
+        replaces_deleted: false,
     }
 }
 
@@ -415,6 +417,50 @@ fn start_node(test: &TestCluster) -> String {
 
 #[test]
 #[ignore = "needs a disposable cluster"]
+fn the_check_of_a_deletion_keeps_the_object() {
+    let test = TestCluster::new("check");
+    let cluster = test.connect();
+    let control = Control::default();
+    let group = format!("{}.example.com", test.namespace);
+    test.apply(&format!(
+        "apiVersion: v1\nkind: ConfigMap\nmetadata: {{name: a}}\n---\n\
+         apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n\
+         metadata: {{name: shops.{group}}}\nspec:\n  group: {group}\n  scope: Namespaced\n  \
+         names: {{kind: Shop, plural: shops}}\n  \
+         versions: [{{name: v1, served: true, storage: true, \
+         schema: {{openAPIV3Schema: {{type: object}}}}}}]\n"
+    ));
+    let definition = format!("crd/shops.{group}");
+    test.kubectl(&["wait", "--for=condition=Established", &definition]);
+    test.apply(&format!(
+        "apiVersion: {group}/v1\nkind: Shop\nmetadata: {{name: a}}\n"
+    ));
+    for resource in [
+        ResourceType::namespaced("", "v1", "ConfigMap", "configmaps"),
+        ResourceType::namespaced(&group, "v1", "Shop", "shops"),
+    ] {
+        let object = test.reference(resource, "a");
+        let uid = cluster.object(&object, &control).unwrap().uid().to_owned();
+        for grace_seconds in [None, Some(0)] {
+            let reviewed = cluster
+                .preview(
+                    &Change::Delete {
+                        object: object.clone(),
+                        propagation: Propagation::Background,
+                        grace_seconds,
+                    },
+                    &control,
+                )
+                .unwrap();
+            assert_eq!(reviewed.check(), &Check::Accepted);
+        }
+        assert_eq!(cluster.object(&object, &control).unwrap().uid(), uid);
+    }
+    test.kubectl(&["delete", &definition]);
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
 fn a_drain_respects_the_disruption_budgets() {
     let test = TestCluster::new("drain");
     let cluster = test.connect();
@@ -434,8 +480,16 @@ fn a_drain_respects_the_disruption_budgets() {
         (test.get("pdb/guard")["status"]["currentHealthy"] == 2).then_some(())
     });
     let plan = || cluster.pods_to_drain(&node, &control).unwrap();
-    let pods = plan().pods;
-    assert_eq!(pods.len(), 2);
+    let first = plan();
+    let checks = cluster.check_evictions(&first, &control).unwrap();
+    let DrainPlan { pods, .. } = first;
+    assert_eq!((pods.len(), checks.len()), (2, 2));
+    for check in checks {
+        assert!(
+            matches!(&check, Check::Refused(error) if error.to_string().contains("guard")),
+            "{check:?}"
+        );
+    }
     assert!(
         pods.iter()
             .all(|pod| !pod.has_local_data && !pod.is_unmanaged)
@@ -463,7 +517,7 @@ fn a_drain_respects_the_disruption_budgets() {
         let blocked = progress
             .remaining
             .iter()
-            .filter_map(|pod| pod.blocked_by.as_ref());
+            .filter_map(|pod| pod.wait_reason.as_ref());
         let blocked: Vec<_> = blocked.collect();
         if blocked.len() == 2 && !is_released {
             assert!(blocked[0].contains("guard"), "{blocked:?}");
@@ -780,4 +834,95 @@ fn a_protected_context_refuses_every_change() {
     cluster.set_protected(false);
     perform(&cluster, &changes[5]);
     assert_eq!(test.get("deployment/web")["spec"]["replicas"], 0);
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn a_deleted_object_can_come_back_from_its_definition() {
+    let test = TestCluster::new("again");
+    let (cluster, control) = (test.connect(), Control::default());
+    let pod = "{metadata: {labels: {app: a}}, spec: {restartPolicy: Never, \
+               containers: [{name: main, image: 'example.com/a:1'}]}}";
+    test.apply(&format!(
+        "{}---\napiVersion: v1\nkind: Service\nmetadata: {{name: web}}\n\
+         spec: {{ports: [{{port: 80}}]}}\n\
+         ---\napiVersion: batch/v1\nkind: Job\nmetadata: {{name: report}}\n\
+         spec: {{template: {pod}}}\n\
+         ---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {{name: files}}\n\
+         spec: {{accessModes: [ReadWriteOnce], resources: {{requests: {{storage: 1Gi}}}}}}\n\
+         ---\napiVersion: v1\nkind: Secret\nmetadata: {{name: token}}\n\
+         stringData: {{token: hunter2}}\n",
+        deployment("1", 1)
+    ));
+    let types = [
+        ("Deployment", deployments(), "web"),
+        (
+            "Service",
+            ResourceType::namespaced("", "v1", "Service", "services"),
+            "web",
+        ),
+        (
+            "Job",
+            ResourceType::namespaced("batch", "v1", "Job", "jobs"),
+            "report",
+        ),
+        (
+            "PersistentVolumeClaim",
+            ResourceType::namespaced("", "v1", "PersistentVolumeClaim", "persistentvolumeclaims"),
+            "files",
+        ),
+        ("Secret", ResourceType::secrets(), "token"),
+    ];
+    for (kind, resource, name) in types {
+        let object = ObjectRef::new(resource, Some(&test.namespace), name);
+        let deleted = perform(
+            &cluster,
+            &Change::Delete {
+                object: object.clone(),
+                propagation: Propagation::Background,
+                grace_seconds: None,
+            },
+        );
+        eventually(kind, || cluster.object(&object, &control).err());
+        let before = deleted.before.unwrap();
+        let change = Change::Apply {
+            objects: vec![before.definition().unwrap()],
+            is_forced: false,
+            replaces_deleted: true,
+        };
+        let created = perform(&cluster, &change);
+        assert_eq!(created.before, None, "{kind}");
+        let after = created.after.unwrap();
+        assert_ne!(after.uid(), before.uid(), "{kind}");
+        assert_eq!(after.values(), before.values(), "{kind}");
+    }
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn an_object_cannot_come_back_during_its_deletion() {
+    let test = TestCluster::new("ending");
+    let cluster = test.connect();
+    let map = |finalizers: &str| {
+        format!(
+            "apiVersion: v1\nkind: ConfigMap\n\
+             metadata: {{name: settings, namespace: {}, finalizers: [{finalizers}]}}\n",
+            test.namespace
+        )
+    };
+    test.apply(&map("example.com/keep"));
+    test.kubectl(&["delete", "configmap", "settings", "--wait=false"]);
+    let again = Change::Apply {
+        objects: Object::parse_manifest(&map("")).unwrap(),
+        is_forced: false,
+        replaces_deleted: true,
+    };
+    let error = try_perform(&cluster, &again).unwrap_err();
+    assert!(error.to_string().contains("still deletes"), "{error}");
+    // Another change can be the one that lets the deletion end.
+    let text = map("example.com/keep") + "data: {step: done}\n";
+    try_perform(&cluster, &apply(&text, true)).unwrap();
+    let patch = r#"--patch={"metadata":{"finalizers":null}}"#;
+    test.kubectl(&["patch", "configmap", "settings", "--type=merge", patch]);
+    try_perform(&cluster, &again).unwrap();
 }

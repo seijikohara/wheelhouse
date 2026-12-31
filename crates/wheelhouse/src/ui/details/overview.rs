@@ -146,7 +146,11 @@ impl DetailsPanel {
                 parts.extend(self.render_pods(object, cx));
             }
             ("batch", "CronJob") => parts.extend(self.render_jobs(object, cx)),
-            ("", "Node") => parts.extend(self.render_node(object, cx)),
+            ("", "Node") => {
+                parts.extend(self.render_node(object, cx));
+                parts.extend(self.render_history(object, cx));
+            }
+            ("", "Pod") => parts.extend(self.render_history(object, cx)),
             _ => {}
         }
         parts.extend(self.render_values(object, cx));

@@ -240,6 +240,7 @@ impl Render for Dock {
         };
         v_flex()
             .id("dock")
+            .test_support()
             .size_full()
             .bg(cx.theme().background)
             .child(

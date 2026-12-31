@@ -7,3 +7,4 @@ pub mod manifest;
 pub mod protection;
 pub mod review;
 pub mod settings;
+pub mod upgrade;

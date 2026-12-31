@@ -3,7 +3,7 @@
 use gpui_kit::{ClipboardItem, Focusable as _, Modifiers, TestAppContext, test::TestInput};
 
 use super::{Harness, LONG};
-use crate::{Clear, TextInput};
+use crate::{Clear, OptionKey, TextInput};
 
 fn clipboard(view: &Harness<'_>) -> Option<String> {
     view.cx.read_from_clipboard().and_then(|item| item.text())
@@ -53,6 +53,26 @@ fn keys_reach_the_program_and_not_the_views_around(cx: &mut TestAppContext) {
     view.write("\x1b[?1h");
     view.cx.simulate_keystrokes("up");
     assert_eq!(view.sent(), "\x1bOA");
+}
+
+#[gpui_kit::test]
+fn option_types_the_symbol_of_the_keyboard_layout(cx: &mut TestAppContext) {
+    let mut view = Harness::new(cx, 20, 5);
+    // ⌥5 types a bracket with the German layout.
+    view.cx.simulate_keystrokes("alt-5->[");
+    assert_eq!(view.sent(), "\x1b5");
+    let select = |view: &mut Harness<'_>, option| {
+        view.terminal
+            .update(view.cx, |view, _| view.set_option_key(option));
+    };
+    select(&mut view, OptionKey::Symbols);
+    view.cx.simulate_keystrokes("alt-5->[");
+    assert_eq!(view.sent(), "[");
+    view.cx.simulate_keystrokes("alt-left");
+    assert_eq!(view.sent(), "\x1bb");
+    select(&mut view, OptionKey::Meta);
+    view.cx.simulate_keystrokes("alt-5->[");
+    assert_eq!(view.sent(), "\x1b5");
 }
 
 #[gpui_kit::test]

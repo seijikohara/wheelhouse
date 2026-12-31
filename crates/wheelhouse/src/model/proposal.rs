@@ -1,13 +1,16 @@
 //! The changes that a user can review before the app performs them.
 
 use wheelhouse_core::{
-    Change, Content, DrainOptions, DrainPlan, Object, ObjectRef, Propagation, Release,
+    Change, ChartLocation, Content, DrainOptions, DrainPlan, Error, HELM_STOP_TIME, Object,
+    ObjectRef, Propagation, Release, ReleaseStore, ReviewedUpgrade,
 };
 use wheelhouse_insight::{self as insight, Operation, RelationKind};
 
 use super::{
     ClusterModel, KindId,
+    diff::Document,
     kinds::{has_contents, to_insight},
+    release::documents,
 };
 use crate::format;
 
@@ -27,6 +30,116 @@ pub enum Work {
     },
     RollBackRelease(Box<Release>),
     UninstallRelease(Box<Release>),
+    UpgradeRelease {
+        reviewed: Box<ReviewedUpgrade>,
+        /// The values and the objects before and after the upgrade.
+        documents: Vec<Document>,
+    },
+}
+
+/// A command of Helm that changes a release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelmCommand {
+    Upgrade,
+    RollBack,
+    Uninstall,
+}
+
+/// A change by the program `helm`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelmChange {
+    pub command: HelmCommand,
+    /// The name of the release.
+    pub release: String,
+}
+
+impl HelmChange {
+    /// Returns whether Helm stores the state of the release after a stop. The other commands
+    /// do not handle the signal, so they end at once.
+    pub fn stores_state(&self) -> bool {
+        self.command == HelmCommand::Upgrade
+    }
+
+    /// Describes the running change for a sentence that starts with "Helm still".
+    pub fn activity(&self) -> &'static str {
+        match self.command {
+            HelmCommand::Upgrade => "upgrades",
+            HelmCommand::RollBack => "rolls back",
+            HelmCommand::Uninstall => "removes",
+        }
+    }
+
+    /// Explains the state of the release after a stop, and the next step.
+    pub fn result_of_stop(&self) -> String {
+        let release = &self.release;
+        match self.command {
+            HelmCommand::Upgrade => format!(
+                "Helm has at most {} seconds to store the state of the release {release}. The \
+                 release then has the state failed, and can contain a part of the change.",
+                HELM_STOP_TIME.as_secs()
+            ),
+            HelmCommand::RollBack | HelmCommand::Uninstall => {
+                format!("After a stop, {}.", self.unfinished())
+            }
+        }
+    }
+
+    /// Explains what happens if the sign-in ends during the change. The text has no period at
+    /// its end.
+    pub fn result_of_sign_in_end(&self) -> String {
+        let noun = self.noun();
+        format!(
+            "Helm cannot renew the sign-in during the {noun}. If the {noun} takes longer, it \
+             fails, and {}",
+            self.unfinished()
+        )
+    }
+
+    /// Returns the word for the change in a sentence.
+    pub fn noun(&self) -> &'static str {
+        match self.command {
+            HelmCommand::Upgrade => "upgrade",
+            HelmCommand::RollBack => "rollback",
+            HelmCommand::Uninstall => "removal",
+        }
+    }
+
+    /// Describes the release after a change whose state Helm did not store, and the next step.
+    fn unfinished(&self) -> String {
+        let release = &self.release;
+        match self.command {
+            HelmCommand::Upgrade => format!(
+                "the release {release} can keep the state pending-upgrade and a part of the \
+                 change. Helm then refuses another upgrade until a rollback succeeds"
+            ),
+            HelmCommand::RollBack => format!(
+                "the release {release} can keep the state pending-rollback and a part of the \
+                 change. Helm then refuses an upgrade until another rollback succeeds"
+            ),
+            HelmCommand::Uninstall => format!(
+                "the release {release} can keep the state uninstalling and a part of its \
+                 objects. To delete the rest, uninstall the release again"
+            ),
+        }
+    }
+}
+
+impl Work {
+    /// Returns the change if the program `helm` performs it.
+    pub fn helm_change(&self) -> Option<HelmChange> {
+        let (command, release) = match self {
+            Self::Changes(_) | Self::Drain { .. } => return None,
+            Self::UpgradeRelease { reviewed, .. } => {
+                (HelmCommand::Upgrade, &reviewed.after.release)
+            }
+            Self::RollBackRelease(release) => (HelmCommand::RollBack, &**release),
+            Self::UninstallRelease(release) => (HelmCommand::Uninstall, &**release),
+        };
+        Some(HelmChange {
+            command,
+            release: release.name.clone(),
+        })
+    }
 }
 
 /// How the user can return to the earlier state.
@@ -38,6 +151,8 @@ pub enum Undo {
     Opposite(Box<Proposal>),
     /// The app restores the content before the change.
     Restore,
+    /// The user can create the deleted objects again. They start without their state.
+    CreateAgain,
 }
 
 /// A change with its explanation.
@@ -134,14 +249,22 @@ impl Proposal {
     pub fn count(&self) -> usize {
         match &self.work {
             Work::Changes(changes) => changes.len(),
-            Work::Drain { .. } | Work::RollBackRelease(_) | Work::UninstallRelease(_) => 1,
+            Work::Drain { .. }
+            | Work::RollBackRelease(_)
+            | Work::UninstallRelease(_)
+            | Work::UpgradeRelease { .. } => 1,
         }
     }
 
-    /// Returns whether the change at a position deletes an object.
-    pub fn is_deletion(&self, index: usize) -> bool {
-        matches!(&self.work, Work::Changes(changes)
-            if matches!(changes.get(index), Some(Change::Delete { .. })))
+    /// Returns the object that the change at a position deletes.
+    pub fn deletion(&self, index: usize) -> Option<&ObjectRef> {
+        let Work::Changes(changes) = &self.work else {
+            return None;
+        };
+        match changes.get(index) {
+            Some(Change::Delete { object, .. }) => Some(object),
+            _ => None,
+        }
     }
 
     /// Returns the name of the object that the change at a position affects.
@@ -152,6 +275,7 @@ impl Proposal {
             Work::RollBackRelease(release) | Work::UninstallRelease(release) => {
                 release.name.clone()
             }
+            Work::UpgradeRelease { reviewed, .. } => reviewed.after.release.name.clone(),
         }
     }
 }
@@ -566,6 +690,15 @@ impl<'a> Proposals<'a> {
 
     /// Creates or changes the objects of a manifest.
     pub fn apply(&self, objects: Vec<Object>, is_forced: bool) -> Proposal {
+        self.manifest(objects, is_forced, false)
+    }
+
+    /// Creates deleted objects again. Their earlier owners can be deleted, too.
+    pub fn create_again(&self, objects: Vec<Object>, is_forced: bool) -> Proposal {
+        self.manifest(objects, is_forced, true)
+    }
+
+    fn manifest(&self, objects: Vec<Object>, is_forced: bool, replaces_deleted: bool) -> Proposal {
         let count = format::count(objects.len(), "object");
         let explanation = if is_forced {
             "The change also takes over the fields that other programs manage. A program that \
@@ -585,7 +718,11 @@ impl<'a> Proposals<'a> {
                 format!("Apply {count}?"),
                 "Apply",
                 explanation.to_owned(),
-                Change::Apply { objects, is_forced },
+                Change::Apply {
+                    objects,
+                    is_forced,
+                    replaces_deleted,
+                },
                 format!("Applied {count}"),
             )
         }
@@ -631,11 +768,20 @@ impl<'a> Proposals<'a> {
         Proposal {
             commands: commands.collect(),
             is_dangerous: true,
+            undo: Undo::CreateAgain,
             name,
             ..Proposal::new(
                 title,
                 "Delete",
-                format!("{explanation} You cannot undo the deletion."),
+                format!(
+                    "{explanation} You cannot undo the deletion. You can only create {} again \
+                     from the YAML.",
+                    if objects.len() == 1 {
+                        "the object"
+                    } else {
+                        "the objects"
+                    }
+                ),
                 Work::Changes(changes.collect()),
                 done,
             )
@@ -699,12 +845,20 @@ impl<'a> Proposals<'a> {
         }
     }
 
+    fn helm_release<'b>(&'b self, release: &'b Release) -> insight::HelmRelease<'b> {
+        insight::HelmRelease {
+            context: &self.model.context().name,
+            namespace: &release.namespace,
+            name: &release.name,
+            // The command stays short for the default of Helm.
+            driver: (release.store != ReleaseStore::default()).then(|| release.store.driver()),
+        }
+    }
+
     /// Returns a Helm release to an earlier revision.
     pub fn roll_back_release(&self, release: &Release) -> Proposal {
         let (name, revision) = (&release.name, release.revision);
-        let context = &self.model.context().name;
-        let command =
-            insight::Command::roll_back_release(context, &release.namespace, name, revision);
+        let command = insight::Command::roll_back_release(&self.helm_release(release), revision);
         Proposal {
             commands: vec![command.to_string()],
             is_dangerous: true,
@@ -721,11 +875,66 @@ impl<'a> Proposals<'a> {
         }
     }
 
+    /// Changes the chart and the values of a Helm release.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a manifest of the release is not valid YAML.
+    pub fn upgrade_release(&self, reviewed: &ReviewedUpgrade) -> Result<Proposal, Error> {
+        let (before, after) = (&reviewed.before.release, &reviewed.after.release);
+        let name = &after.name;
+        let location = &reviewed.upgrade.location;
+        let place = location.to_string();
+        let version = Some(&*after.chart_version);
+        let (repository, chart, version) = match location {
+            ChartLocation::Repository(address) => (Some(&**address), &*before.chart, version),
+            ChartLocation::Registry(_) => (None, &*place, version),
+            ChartLocation::Folder(_) => (None, &*place, None),
+        };
+        let chart = insight::HelmChart {
+            repository,
+            chart,
+            version,
+        };
+        let command = insight::Command::upgrade_release(&self.helm_release(after), &chart);
+        let title = |release: &Release| format!("{} {}", release.chart, release.chart_version);
+        let (old, new) = (title(before), title(after));
+        let effect = if old == new {
+            format!("Helm installs {new} again")
+        } else {
+            format!("Helm replaces {old} with {new}")
+        };
+        let hooks = match reviewed.hooks.as_slice() {
+            [] => String::new(),
+            hooks => format!(
+                " Helm also runs the hooks of the chart: {}.",
+                enumerate(hooks)
+            ),
+        };
+        Ok(Proposal {
+            commands: vec![command.to_string()],
+            is_dangerous: true,
+            ..Proposal::new(
+                format!("Upgrade {name}?"),
+                "Upgrade",
+                format!(
+                    "{effect}, and creates revision {}. Changes that Helm did not make can \
+                     disappear.{hooks}",
+                    after.revision
+                ),
+                Work::UpgradeRelease {
+                    reviewed: Box::new(reviewed.clone()),
+                    documents: documents(&reviewed.before, &reviewed.after)?,
+                },
+                format!("Upgraded {name} to {}", after.chart_version),
+            )
+        })
+    }
+
     /// Removes a Helm release with its objects.
     pub fn uninstall_release(&self, release: &Release) -> Proposal {
         let name = &release.name;
-        let context = &self.model.context().name;
-        let command = insight::Command::uninstall_release(context, &release.namespace, name);
+        let command = insight::Command::uninstall_release(&self.helm_release(release));
         Proposal {
             commands: vec![command.to_string()],
             is_dangerous: true,

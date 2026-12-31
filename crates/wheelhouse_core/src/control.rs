@@ -36,6 +36,11 @@ impl Control {
         self.token.is_cancelled()
     }
 
+    /// Waits for a call of [`Self::cancel`].
+    pub(crate) async fn canceled(&self) {
+        self.token.cancelled().await;
+    }
+
     /// Waits for `work`, but ends it after a call of [`Self::cancel`].
     pub(crate) async fn limit<T>(
         &self,

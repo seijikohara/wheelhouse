@@ -142,6 +142,7 @@ fn perform(cluster: &Cluster, change: &Change) {
 fn apply(cluster: &Cluster, manifest: &str) {
     let change = Change::Apply {
         objects: Object::parse_manifest(manifest).unwrap(),
+        replaces_deleted: false,
         is_forced: false,
     };
     perform(cluster, &change);

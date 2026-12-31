@@ -1,11 +1,12 @@
 //! The window with the title bar, the open clusters, and the list of contexts.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
+use futures_util::future::join_all;
 use gpui_kit::{
     App, AppContext as _, Context as ViewContext, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Stateful,
-    Styled as _, Subscription, WeakEntity, Window,
+    Styled as _, Subscription, Task, WeakEntity, Window,
     component::{ActiveTheme as _, WindowExt as _, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -16,8 +17,10 @@ use wheelhouse_core::Context;
 use super::{
     ClusterView,
     contexts::ContextsPage,
-    dialogs::{self, manifest::ManifestDialog},
+    dialogs::{self, manifest::ManifestDialog, upgrade::UpgradeDialog},
+    elements::plain,
     namespaces::NamespacePicker,
+    notices,
 };
 use crate::{
     actions::{
@@ -28,7 +31,7 @@ use crate::{
         SmallerText, ToggleDetails, ToggleDock, ToggleProtection, WINDOW_CONTEXT, Zoom,
     },
     engine::{ContextGroup, Engine},
-    model::{ClusterEvent, ClusterModel, Destination, KindId},
+    model::{ActiveChange, ClusterEvent, ClusterModel, Destination, KindId},
     settings::{Settings, Values},
     theme,
 };
@@ -41,6 +44,10 @@ enum Closing {
     No,
     /// The question is on the screen.
     Asked,
+    /// The window shows that the app waits for Helm.
+    Waiting {
+        _task: Task<()>,
+    },
     /// The user accepts the loss of the work.
     Agreed,
 }
@@ -60,7 +67,8 @@ pub struct Shell {
     /// The open list of namespaces.
     pub(super) namespaces: Option<Entity<NamespacePicker>>,
     /// The latest dialog for new YAML.
-    manifest: Option<WeakEntity<ManifestDialog>>,
+    pub(super) manifest: Option<WeakEntity<ManifestDialog>>,
+    upgrade: Option<WeakEntity<UpgradeDialog>>,
     closing: Closing,
     _subscriptions: Vec<Subscription>,
 }
@@ -106,6 +114,7 @@ impl Shell {
             contexts: cx.new(|cx| ContextsPage::new(shell, window, cx)),
             namespaces: None,
             manifest: None,
+            upgrade: None,
             closing: Closing::No,
             _subscriptions: subscriptions,
         };
@@ -179,11 +188,23 @@ impl Shell {
         let engine = self.engine.clone();
         let model = cx.new(|cx| ClusterModel::new(engine, context, cx));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&model, window, |this, _, event, window, cx| {
-            if matches!(event, ClusterEvent::ServerChanged) {
-                this.read_contexts(window, cx);
-            }
-        })
+        cx.subscribe_in(
+            &model,
+            window,
+            |this, model, event, window, cx| match event {
+                ClusterEvent::ServerChanged => this.read_contexts(window, cx),
+                ClusterEvent::CreateAgain(objects) => {
+                    match dialogs::manifest::open_again(model, objects, window, cx) {
+                        Ok(dialog) => this.manifest = Some(dialog),
+                        Err(error) => notices::refuse(plain(&error), window, cx),
+                    }
+                }
+                ClusterEvent::UpgradeRelease(content) => {
+                    this.upgrade = Some(dialogs::upgrade::open(model, content, window, cx));
+                }
+                _ => {}
+            },
+        )
         .detach();
         let shell = cx.weak_entity();
         self.tabs
@@ -238,23 +259,47 @@ impl Shell {
         }
     }
 
+    /// Returns the changes by Helm that cannot store their state after a stop, with the names
+    /// of their clusters.
+    fn unstoppable_changes(&self, cx: &App) -> Vec<(String, Rc<ActiveChange>)> {
+        let models = self.tabs.iter().map(|tab| tab.read(cx).model().read(cx));
+        let changes = models.flat_map(|model| {
+            let changes = model.running_changes();
+            changes.map(|change| (model.context().name.clone(), change))
+        });
+        let is_unstoppable = |change: &ActiveChange| {
+            let helm = change.helm.as_ref();
+            helm.is_some_and(|helm| !helm.stores_state())
+        };
+        changes
+            .filter(|(_, change)| is_unstoppable(change))
+            .collect()
+    }
+
     /// Returns whether the window can close now. The app asks before it quits, too.
     /// If the user would lose work, the window shows a question instead.
     pub fn can_close(&mut self, window: &mut Window, cx: &mut ViewContext<Self>) -> bool {
         let manifest = self.manifest.as_ref().and_then(WeakEntity::upgrade);
+        let upgrade = self.upgrade.as_ref().and_then(WeakEntity::upgrade);
         let reasons: Vec<String> = self
             .tabs
             .iter()
             .flat_map(|tab| tab.read(cx).unfinished_work(cx))
             .chain(manifest.and_then(|manifest| manifest.read(cx).unfinished_work(cx)))
+            .chain(upgrade.and_then(|upgrade| upgrade.read(cx).unfinished_work(cx)))
             .collect();
-        if reasons.is_empty() || matches!(self.closing, Closing::Agreed) {
+        let can_quit = reasons.is_empty() && self.unstoppable_changes(cx).is_empty();
+        if can_quit || matches!(self.closing, Closing::Agreed) {
             return true;
         }
         // The Dock and a logout can ask while another app is in front.
         cx.activate(true);
         window.activate_window();
-        if matches!(self.closing, Closing::Asked) {
+        if matches!(self.closing, Closing::Asked | Closing::Waiting { .. }) {
+            return false;
+        }
+        if reasons.is_empty() {
+            self.quit_after_helm(window, cx);
             return false;
         }
         self.closing = Closing::Asked;
@@ -266,14 +311,63 @@ impl Shell {
             })
             .ask(
                 move |window, cx| {
-                    let _ = leaving.update(cx, |shell, _| shell.closing = Closing::Agreed);
-                    // The app quits after its window closed.
-                    window.remove_window();
+                    let _ = leaving.update(cx, |shell, cx| shell.quit_after_helm(window, cx));
                 },
                 window,
                 cx,
             );
         false
+    }
+
+    /// Quits the app after the end of the changes that must not stop. The user can stop them,
+    /// because Helm can wait for the cluster without a limit.
+    fn quit_after_helm(&mut self, window: &mut Window, cx: &mut ViewContext<Self>) {
+        let changes = self.unstoppable_changes(cx);
+        if changes.is_empty() {
+            self.quit(window, cx);
+            return;
+        }
+        let ends = join_all(changes.iter().map(|(_, change)| change.end()));
+        let changes: Vec<_> = changes
+            .into_iter()
+            .filter_map(|(cluster, change)| Some((cluster, change.helm.clone()?)))
+            .collect();
+        let (staying, leaving) = (cx.weak_entity(), cx.weak_entity());
+        let dialog = dialogs::leave::Question::wait_for_helm(&changes)
+            .on_stay(move |_, cx| {
+                // The window can be closed.
+                let _ = staying.update(cx, |shell, _| shell.closing = Closing::No);
+            })
+            .ask(
+                move |window, cx| {
+                    let _ = leaving.update(cx, |shell, cx| shell.quit(window, cx));
+                },
+                window,
+                cx,
+            );
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let are_successful = ends.await.into_iter().all(|is_successful| is_successful);
+            let _ = this.update_in(cx, |this, window, cx| {
+                window.close_dialog_by_id(dialog, cx);
+                if are_successful {
+                    this.quit(window, cx);
+                } else {
+                    // The window shows the reason of the failure.
+                    this.closing = Closing::No;
+                }
+            });
+        });
+        self.closing = Closing::Waiting { _task: task };
+    }
+
+    /// Stops all changes, and closes the window. The app quits after its window closed.
+    fn quit(&mut self, window: &mut Window, cx: &mut ViewContext<Self>) {
+        self.closing = Closing::Agreed;
+        for tab in &self.tabs {
+            let model = tab.read(cx).model().read(cx);
+            model.running_changes().for_each(|change| change.stop());
+        }
+        window.remove_window();
     }
 
     /// Closes a cluster. Asks first if the user would lose changed YAML.

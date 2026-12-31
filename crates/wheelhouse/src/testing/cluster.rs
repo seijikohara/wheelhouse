@@ -11,11 +11,12 @@ use futures_util::{StreamExt as _, stream};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use wheelhouse_core::{
-    Action, Amounts, Change, Changed, ClusterVersion, Control, DebugOptions, DrainOptions,
+    Action, Amounts, Change, Changed, Check, ClusterVersion, Control, DebugOptions, DrainOptions,
     DrainPlan, DrainPod, DrainProgress, Error, Event, ForwardStatus, LogQuery, LogUpdate,
-    Measurement, Namespaces, Object, ObjectKey, ObjectRef, PermissionRule, Permissions, Query,
-    Release, ReleaseContent, Resource, ResourceType, ReviewedChange, Revision, Row, Section,
-    ShellEvent, ShellOptions, Update, WatchState, WindowSize,
+    Measurement, Namespaces, Notice, Object, ObjectKey, ObjectRef, PermissionRule, Permissions,
+    Query, Release, ReleaseContent, ReleaseStore, ReleaseUpgrade, Releases, Resource, ResourceType,
+    ReviewedChange, ReviewedUpgrade, Revision, Row, Section, ShellEvent, ShellOptions, Update,
+    WatchState, WindowSize,
 };
 
 use super::{changes, lock, logs, tables};
@@ -38,6 +39,9 @@ struct State {
     calls: Vec<String>,
     /// The changes whose effect the user saw.
     previews: Vec<String>,
+    /// The questions about the effects of changes.
+    questions: Vec<Control>,
+    upgrades: Vec<ReleaseUpgrade>,
     forbidden: Vec<&'static str>,
     /// The types that the user cannot change in a namespace.
     forbidden_in: Vec<(&'static str, &'static str)>,
@@ -45,8 +49,18 @@ struct State {
     has_local_data: bool,
     /// The revisions of Helm releases whose secrets have a wrong content.
     damaged_releases: Vec<(&'static str, u32)>,
+    /// The names of the releases that both stores contain.
+    copied_releases: Vec<&'static str>,
     /// The errors of the next changes by the text of the call.
     failures: HashMap<String, Error>,
+    /// The end of the sign-in, if Helm cannot renew it.
+    sign_in_end: Option<Timestamp>,
+    /// The answers to the checks of a deletion or of an eviction by the name of the object.
+    checks: HashMap<String, Check>,
+    /// What the user must know about the next manifests.
+    notices: Vec<Notice>,
+    /// The number of the measurements of pods and of nodes.
+    measurements: (usize, usize),
     /// The reason why no watch receives objects.
     interruption: Option<Error>,
 }
@@ -87,6 +101,16 @@ impl InventedCluster {
         lock(&self.state).calls.clone()
     }
 
+    /// Adds a release with the same name to the other store.
+    pub fn copy_release(&self, name: &'static str) {
+        lock(&self.state).copied_releases.push(name);
+    }
+
+    /// Returns the upgrades that Helm performed.
+    pub fn upgrades(&self) -> Vec<ReleaseUpgrade> {
+        lock(&self.state).upgrades.clone()
+    }
+
     /// Returns the changes whose effect the app asked for.
     pub fn previews(&self) -> Vec<String> {
         lock(&self.state).previews.clone()
@@ -120,11 +144,16 @@ impl InventedCluster {
 
     /// Ends the contact with the watches, such as during a problem of the network.
     pub fn interrupt(&self) {
-        let mut state = lock(&self.state);
-        state.interruption = Some(Error::Unreachable {
+        self.interrupt_with(Error::Unreachable {
             server: "https://192.168.4.10:6443".to_owned(),
             message: "the network is down".to_owned(),
         });
+    }
+
+    /// Ends the contact with the watches for a reason.
+    pub fn interrupt_with(&self, reason: Error) {
+        let mut state = lock(&self.state);
+        state.interruption = Some(reason);
         state.report();
     }
 
@@ -137,9 +166,25 @@ impl InventedCluster {
 
     /// Rejects the next change with this text of a call. An unconfirmed error does not
     /// reject the change, but hides the result. A partial error rejects only the later
-    /// objects. The text of a drain has only the node.
+    /// objects. The text of a drain has only the node. The text of a preview starts with
+    /// "preview".
     pub fn fail(&self, call: &str, error: Error) {
         lock(&self.state).failures.insert(call.to_owned(), error);
+    }
+
+    /// Ends the sign-in at a time that the user must accept before a change by Helm.
+    pub fn end_sign_in_at(&self, end: Timestamp) {
+        lock(&self.state).sign_in_end = Some(end);
+    }
+
+    /// Selects the answer to the check of a deletion or of an eviction.
+    pub fn answer_check(&self, name: &str, check: Check) {
+        lock(&self.state).checks.insert(name.to_owned(), check);
+    }
+
+    /// Selects what the user must know about the next manifests.
+    pub fn add_notice(&self, notice: Notice) {
+        lock(&self.state).notices.push(notice);
     }
 
     /// Gives each pod files that a drain deletes.
@@ -204,6 +249,16 @@ impl InventedCluster {
             .map(|object| object.json().clone())
     }
 
+    /// Returns whether the app ended each question about the effect of a change.
+    pub fn has_ended_questions(&self) -> bool {
+        lock(&self.state).questions.iter().all(Control::is_canceled)
+    }
+
+    /// Remembers how the app can end a question.
+    fn ask(&self, control: &Control) {
+        lock(&self.state).questions.push(control.clone());
+    }
+
     fn call(&self, text: impl Into<String>) {
         lock(&self.state).calls.push(text.into());
     }
@@ -218,6 +273,40 @@ impl InventedCluster {
         } else {
             Ok(())
         }
+    }
+
+    /// Fails before a change by Helm if the user did not accept the end of the sign-in.
+    fn check_sign_in(&self, accepted_end: Option<Timestamp>) -> Result<(), Error> {
+        let end = lock(&self.state).sign_in_end;
+        match end.filter(|end| accepted_end.is_none_or(|accepted| *end < accepted)) {
+            Some(end) => Err(Error::SignInEnds(end)),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns the effect of a change.
+    fn review(&self, change: &Change) -> Result<ReviewedChange, Error> {
+        let call = changes::describe(change);
+        let failure = {
+            let mut state = lock(&self.state);
+            state.previews.push(call.clone());
+            state.failures.remove(&format!("preview {call}"))
+        };
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        let effect = changes::apply(change, &|reference| self.find(reference))?;
+        let reviewed = ReviewedChange::invented(change.clone(), effect);
+        let object = match change {
+            Change::Delete { object, .. } => object,
+            Change::Apply { .. } => {
+                let notices = lock(&self.state).notices.clone();
+                return Ok(reviewed.with_invented_notices(notices));
+            }
+            _ => return Ok(reviewed),
+        };
+        let check = lock(&self.state).checks.get(object.name()).cloned();
+        Ok(reviewed.with_invented_check(check.unwrap_or_default()))
     }
 
     fn find(&self, reference: &ObjectRef) -> Result<Object, Error> {
@@ -683,10 +772,13 @@ impl Api for InventedCluster {
             .collect())
     }
 
-    fn preview(&self, change: &Change, _: &Control) -> Result<ReviewedChange, Error> {
-        lock(&self.state).previews.push(changes::describe(change));
-        let effect = changes::apply(change, &|reference| self.find(reference))?;
-        Ok(ReviewedChange::invented(change.clone(), effect))
+    fn preview(
+        &self,
+        changes: &[Change],
+        control: &Control,
+    ) -> Result<Vec<Result<ReviewedChange, Error>>, Error> {
+        self.ask(control);
+        Ok(changes.iter().map(|change| self.review(change)).collect())
     }
 
     fn perform(&self, reviewed: &ReviewedChange, control: &Control) -> Result<Vec<Changed>, Error> {
@@ -752,6 +844,14 @@ impl Api for InventedCluster {
             DrainPod::invented(pod, state.has_local_data, false)
         });
         Ok(DrainPlan::invented(node, pods.collect()))
+    }
+
+    fn check_evictions(&self, plan: &DrainPlan, control: &Control) -> Result<Vec<Check>, Error> {
+        self.ask(control);
+        let state = lock(&self.state);
+        let answer = |pod: &DrainPod| state.checks.get(pod.pod.name()).cloned();
+        let pods = plan.pods.iter();
+        Ok(pods.map(|pod| answer(pod).unwrap_or_default()).collect())
     }
 
     fn drain(
@@ -820,6 +920,16 @@ impl Api for InventedCluster {
     }
 
     fn measure_nodes(&self, _: &Control) -> Result<Vec<Measurement>, Error> {
+        let number = {
+            let mut state = lock(&self.state);
+            state.check(&ResourceType::cluster_wide(
+                "",
+                "v1",
+                "NodeMetrics",
+                "nodes",
+            ))?;
+            next_number(&mut state.measurements.1)
+        };
         let used = [
             ("node-a", 1_250, 7_200),
             ("node-b", 2_900, 9_800),
@@ -827,12 +937,16 @@ impl Api for InventedCluster {
         ];
         Ok(used
             .into_iter()
-            .map(|(name, cpu, memory)| measurement(None, name, "", cpu, memory))
+            .map(|(name, cpu, memory)| measurement(None, name, "", (cpu, memory), number))
             .collect())
     }
 
     fn measure_pods(&self, query: &Query, _: &Control) -> Result<Vec<Measurement>, Error> {
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        if state.forbidden.contains(&"PodMetrics") {
+            return Err(Error::NoMetrics);
+        }
+        let number = next_number(&mut state.measurements.0);
         let pods = state.select(&ResourceType::pods(), query).into_iter();
         Ok(pods
             .filter(|pod| pod.json()["status"]["containerStatuses"][0]["ready"] == true)
@@ -842,14 +956,41 @@ impl Api for InventedCluster {
                 let container = pod.json()["spec"]["containers"][0]["name"].clone();
                 let container = container.as_str().unwrap_or_default();
                 let (cpu, memory) = (sum * 37 % 180 + 8, sum * 53 % 150 + 60);
-                measurement(pod.namespace(), pod.name(), container, cpu, memory)
+                measurement(
+                    pod.namespace(),
+                    pod.name(),
+                    container,
+                    (cpu, memory),
+                    number,
+                )
             })
             .collect())
     }
 
-    fn releases(&self, namespaces: &Namespaces, _: &Control) -> Result<Vec<Release>, Error> {
-        lock(&self.state).check(&ResourceType::namespaced("", "v1", "Secret", "secrets"))?;
-        Ok(self.check_releases(super::helm::releases(namespaces)))
+    fn releases(&self, namespaces: &Namespaces, _: &Control) -> Result<Releases, Error> {
+        let check = |kind, plural| {
+            lock(&self.state).check(&ResourceType::namespaced("", "v1", kind, plural))
+        };
+        let copied = lock(&self.state).copied_releases.clone();
+        let releases = super::helm::releases(namespaces).into_iter();
+        let releases = releases.flat_map(|release| {
+            let copy = copied.contains(&&*release.name).then(|| Release {
+                store: ReleaseStore::ConfigMaps,
+                ..release.clone()
+            });
+            [release].into_iter().chain(copy)
+        });
+        let mut releases = self.check_releases(releases.collect());
+        let hidden = match (check("Secret", "secrets"), check("ConfigMap", "configmaps")) {
+            (Ok(()), Ok(())) => None,
+            (Err(error), Ok(())) => Some((ReleaseStore::Secrets, error)),
+            (Ok(()), Err(error)) => Some((ReleaseStore::ConfigMaps, error)),
+            (Err(error), Err(_)) => return Err(error),
+        };
+        if let Some((store, _)) = &hidden {
+            releases.retain(|release| release.store != *store);
+        }
+        Ok(Releases { releases, hidden })
     }
 
     fn release_history(&self, release: &Release, _: &Control) -> Result<Vec<Release>, Error> {
@@ -867,40 +1008,92 @@ impl Api for InventedCluster {
         true
     }
 
-    fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
+    fn roll_back_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         self.check_change(control)?;
+        self.check_sign_in(accepted_end)?;
         let call = format!("helm rollback {} {}", release.name, release.revision);
         self.call(call.clone());
         let failure = lock(&self.state).failures.remove(&call);
         failure.map_or(Ok(()), Err)
     }
 
-    fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
+    fn uninstall_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         self.check_change(control)?;
+        self.check_sign_in(accepted_end)?;
         let call = format!("helm uninstall {}", release.name);
         self.call(call.clone());
         let failure = lock(&self.state).failures.remove(&call);
         failure.map_or(Ok(()), Err)
     }
+
+    fn preview_upgrade(
+        &self,
+        upgrade: &ReleaseUpgrade,
+        control: &Control,
+    ) -> Result<ReviewedUpgrade, Error> {
+        self.check_change(control)?;
+        let call = format!("preview helm upgrade {}", upgrade.release.name);
+        let failure = lock(&self.state).failures.remove(&call);
+        failure.map_or_else(|| Ok(super::helm::review(upgrade)), Err)
+    }
+
+    fn upgrade_release(
+        &self,
+        reviewed: &ReviewedUpgrade,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.check_change(control)?;
+        self.check_sign_in(accepted_end)?;
+        let after = &reviewed.after.release;
+        let call = format!("helm upgrade {} {}", after.name, after.chart_version);
+        self.call(call.clone());
+        lock(&self.state).upgrades.push(reviewed.upgrade.clone());
+        let failure = lock(&self.state).failures.remove(&call);
+        failure.map_or(Ok(()), Err)
+    }
 }
 
+/// Counts a measurement, and returns its number from 0.
+fn next_number(count: &mut usize) -> usize {
+    *count += 1;
+    *count - 1
+}
+
+/// Creates a measurement with its processor time in thousandths and its memory in MiB. The
+/// number decides the time and the deviation from these amounts.
 fn measurement(
     namespace: Option<&str>,
     name: &str,
     container: &str,
-    cpu: u64,
-    memory: u64,
+    (cpu, memory): (u64, u64),
+    number: usize,
 ) -> Measurement {
+    /// The deviations in percent. The first one shows the original amounts.
+    const CPU: [u64; 8] = [100, 92, 108, 131, 117, 96, 84, 103];
+    const MEMORY: [u64; 6] = [100, 101, 103, 104, 97, 98];
     let amounts = Amounts {
-        cpu_millis: Some(cpu),
-        memory_bytes: Some(memory << 20),
+        cpu_millis: Some(cpu * CPU[number % CPU.len()] / 100),
+        memory_bytes: Some((memory << 20) * MEMORY[number % MEMORY.len()] / 100),
     };
+    // The clock of a test does not move, so the number replaces it.
+    let time = SignedDuration::from_secs(30 * number as i64);
     Measurement {
         key: ObjectKey {
             namespace: namespace.map(str::to_owned),
             name: name.to_owned(),
         },
-        measured_at: Some(Timestamp::now()),
+        measured_at: Some(Timestamp::now() + time),
         total: amounts,
         containers: [(container.to_owned(), amounts)]
             .into_iter()

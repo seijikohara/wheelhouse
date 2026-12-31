@@ -3,7 +3,7 @@
 use std::{
     collections::HashMap,
     fmt, fs,
-    io::{BufRead as _, BufReader, Read as _, Write as _},
+    io::{BufRead, BufReader, Read as _, Write as _},
     net::{TcpListener, TcpStream},
     path::Path,
     sync::{Arc, Mutex, Once},
@@ -133,7 +133,7 @@ impl Request {
         self.query.contains("watch=true")
     }
 
-    fn read(source: &mut BufReader<TcpStream>) -> Option<Self> {
+    pub fn read(source: &mut impl BufRead) -> Option<Self> {
         let mut line = String::new();
         source.read_line(&mut line).ok()?;
         let mut parts = line.split_whitespace();

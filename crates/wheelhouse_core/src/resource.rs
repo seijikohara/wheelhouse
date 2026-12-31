@@ -54,6 +54,10 @@ impl ResourceType {
         Self::namespaced("", "v1", "Secret", "secrets")
     }
 
+    pub(crate) fn config_maps() -> Self {
+        Self::namespaced("", "v1", "ConfigMap", "configmaps")
+    }
+
     /// Returns the type of events.
     pub fn events() -> Self {
         Self::namespaced("", "v1", "Event", "events")

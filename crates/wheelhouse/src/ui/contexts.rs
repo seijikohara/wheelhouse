@@ -305,8 +305,9 @@ impl Render for ContextsPage {
         if !has_contexts {
             return Placeholder::new(IconName::ShipWheel, "No clusters yet")
                 .explanation(
-                    "Wheelhouse reads ~/.kube/config and the files in KUBECONFIG. \
-                     It found no context there. Add the kubeconfig file of a cluster to start.",
+                    "Wheelhouse reads the files in KUBECONFIG, or ~/.kube/config if KUBECONFIG \
+                     is not set. The files contain no context. Add the kubeconfig file of a \
+                     cluster to start.",
                 )
                 .action(add("add-first-file").primary())
                 .render(cx)

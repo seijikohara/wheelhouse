@@ -1,8 +1,14 @@
 //! Sends requests to one API server.
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
+    time::Duration,
+};
 
-use http::{HeaderValue, Response, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use http_body_util::BodyExt as _;
 use hyper_rustls::HttpsConnector;
 use hyper_util::{
@@ -15,12 +21,13 @@ use hyper_util::{
     },
     rt::{TokioExecutor, TokioTimer},
 };
-use jiff::Timestamp;
+use jiff::{Timestamp, fmt::rfc2822};
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
     Api,
     client::{Body, ConfigExt as _},
 };
+use rustls::crypto::CryptoProvider;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::{
@@ -33,8 +40,9 @@ use tower_http::decompression::DecompressionLayer;
 use crate::{
     Context, Error, ShellEnvironment,
     control::record_change,
-    credentials::{CredentialProgram, is_expiring},
+    credentials::{CredentialProgram, Lifetime},
     object::Object,
+    oidc::{self, IdToken, Life, OidcUser, Settings},
     protection::Protection,
     request::Call,
     resource::ObjectRef,
@@ -64,11 +72,15 @@ const LONGEST_SIGN_IN_PAUSE: Duration = Duration::from_secs(300);
 
 /// A connection to one API server. The connection renews its credentials.
 pub(crate) struct Connection {
-    /// The settings without the credentials of the program.
-    config: kube::Config,
-    program: Option<CredentialProgram>,
+    context: Context,
+    environment: ShellEnvironment,
+    /// The address of the API server. It stays the same for the life of the connection.
+    server: String,
     pub protection: Protection,
     state: Mutex<State>,
+    /// The number of failed sign-ins since the last successful request. A successful sign-in
+    /// is not sufficient, because the API server can reject its token.
+    failures: AtomicU32,
     /// The number of calls of [`Self::renew`]. A change ends the open streams.
     renewals: watch::Sender<u64>,
 }
@@ -77,8 +89,51 @@ pub(crate) struct Connection {
 struct State {
     /// The number of renewals at the last sign-in.
     renewals: u64,
+    /// `None` means that the next request reads the kubeconfig.
+    login: Option<Arc<Login>>,
     ready: Option<Ready>,
     failure: Option<Failure>,
+    /// The number of attempts to sign in. A renewal does not reset it, because a request of
+    /// the previous credentials can still run.
+    sign_ins: u64,
+}
+
+/// The settings of the kubeconfig for the connection and the user.
+struct Login {
+    /// The settings without the credentials of the program.
+    config: kube::Config,
+    program: Option<CredentialProgram>,
+    oidc: Option<OidcUser>,
+}
+
+impl Login {
+    /// Reads the kubeconfig. The settings lead to the server of the context, and keep its
+    /// check of the certificate.
+    async fn read(context: &Context, environment: &ShellEnvironment) -> Result<Self, Error> {
+        let mut config = context.read_config().await?;
+        if config.accept_invalid_certs && !context.skips_verification {
+            return Err(Error::NotPossible(format!(
+                "The kubeconfig turns off the check of the certificate for the context {:?}. \
+                 Close the cluster, read the contexts again, and select it again",
+                context.name
+            )));
+        }
+        let program = CredentialProgram::take(&mut config.auth_info, environment)?;
+        if let Some(provider) = &config.auth_info.auth_provider
+            && provider.name != oidc::PROVIDER
+        {
+            return Err(Error::NotPossible(format!(
+                "Kubernetes removed the authentication provider {:?}. Create the context \
+                 again with the current tools of your cloud",
+                provider.name
+            )));
+        }
+        Ok(Self {
+            oidc: OidcUser::take(context, &mut config.auth_info),
+            config,
+            program,
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -86,12 +141,43 @@ struct Ready {
     client: kube::Client,
     /// Identifies the credentials, so that only one request renews them.
     id: u64,
-    expires_at: Option<Timestamp>,
+    /// `None` means that the credentials have no known end.
+    lifetime: Option<Lifetime>,
+    /// Whether a program can return other credentials after a rejection.
+    can_repeat: bool,
+    /// The settings of a user with a token of an identity provider.
+    user: Option<Settings>,
 }
 
+impl Ready {
+    /// Returns whether the credentials belong to the present user of the kubeconfig. Another
+    /// program can write the file at the same time, so an unreadable file changes nothing.
+    fn belongs_to(&self, user: Option<&Result<Settings, Error>>) -> bool {
+        match user {
+            Some(Ok(user)) => self.user.as_ref() == Some(user),
+            Some(Err(_)) | None => true,
+        }
+    }
+
+    /// Returns the credentials until their end if their renewal failed for a short time. The
+    /// renewal starts before the end, so the credentials can be valid.
+    fn after(present: Option<Self>, error: &Error) -> Result<Self, Error> {
+        let present = present.filter(|ready| {
+            let lifetime = ready.lifetime;
+            lifetime.is_some_and(|lifetime| lifetime.expires_at > Timestamp::now())
+        });
+        match present {
+            Some(ready) if error.is_temporary() => Ok(ready),
+            _ => Err(error.clone()),
+        }
+    }
+}
+
+/// The reason for a pause before the next sign-in.
 struct Failure {
     error: Error,
-    count: u32,
+    /// The settings of the failed sign-in.
+    user: Option<Result<Settings, Error>>,
     until: Instant,
 }
 
@@ -102,33 +188,28 @@ impl Connection {
         environment: &ShellEnvironment,
         is_protected: bool,
     ) -> Result<Self, Error> {
-        let mut config = context.read_config().await?;
-        let program = CredentialProgram::take(&mut config.auth_info, environment)?;
-        if let Some(provider) = &config.auth_info.auth_provider
-            && provider.name != "oidc"
-        {
-            return Err(Error::NotPossible(format!(
-                "Kubernetes removed the authentication provider {:?}. Create the context \
-                 again with the current tools of your cloud",
-                provider.name
-            )));
-        }
+        let login = Login::read(context, environment).await?;
         Ok(Self {
-            config,
-            program,
+            context: context.clone(),
+            environment: environment.clone(),
+            server: login.config.cluster_url.to_string(),
             protection: Protection::new(&context.name, is_protected),
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                login: Some(Arc::new(login)),
+                ..State::default()
+            }),
+            failures: AtomicU32::new(0),
             renewals: watch::Sender::new(0),
         })
     }
 
     /// Returns the address of the API server.
     pub fn server(&self) -> String {
-        self.config.cluster_url.to_string()
+        self.server.clone()
     }
 
-    /// Forgets all open connections, and lets the streams start again. The
-    /// function also allows an immediate sign-in after a failure.
+    /// Forgets all open connections, and lets the streams start again. The next request
+    /// reads the kubeconfig. The function also allows an immediate sign-in after a failure.
     pub fn renew(&self) {
         self.renewals.send_modify(|count| *count += 1);
     }
@@ -138,75 +219,122 @@ impl Connection {
         self.renewals.subscribe()
     }
 
-    async fn ready(&self) -> Result<Ready, Error> {
-        // The lock lets parallel requests share one sign-in.
-        let mut state = self.state.lock().await;
-        let id = state.ready.as_ref().map_or(0, |ready| ready.id + 1);
+    /// Returns the settings of the kubeconfig at the last renewal. An error lets the next
+    /// request read the kubeconfig again.
+    async fn login(&self, state: &mut State) -> Result<Arc<Login>, Error> {
         let renewals = *self.renewals.borrow();
         if state.renewals != renewals {
             *state = State {
                 renewals,
+                sign_ins: state.sign_ins,
                 ..State::default()
             };
+            self.failures.store(0, Ordering::Relaxed);
         }
-        if let Some(ready) = &state.ready
-            && !is_expiring(ready.expires_at)
+        if let Some(login) = &state.login {
+            return Ok(login.clone());
+        }
+        let login = Arc::new(Login::read(&self.context, &self.environment).await?);
+        state.login = Some(login.clone());
+        Ok(login)
+    }
+
+    async fn ready(&self) -> Result<Ready, Error> {
+        // The lock lets parallel requests share one sign-in.
+        let mut state = self.state.lock().await;
+        let login = self.login(&mut state).await?;
+        // The user can sign in as another person at any time.
+        let user = match &login.oidc {
+            Some(user) => Some(user.settings().await),
+            None => None,
+        };
+        let present = state.ready.clone();
+        let present = present.filter(|ready| ready.belongs_to(user.as_ref()));
+        if let Some(ready) = &present
+            && !ready.lifetime.is_some_and(Lifetime::is_ending)
         {
             return Ok(ready.clone());
         }
-        if let Some(failure) = &state.failure
-            && Instant::now() < failure.until
-        {
-            return Err(failure.error.clone());
+        if let Some(failure) = &state.failure {
+            if failure.user != user {
+                // The user signed in with another program, so the old failure has no meaning.
+                self.failures.store(0, Ordering::Relaxed);
+            } else if Instant::now() < failure.until {
+                return Ready::after(present, &failure.error);
+            }
         }
-        match self.sign_in(id).await {
+        state.sign_ins += 1;
+        match self.sign_in(&login, state.sign_ins, user.clone()).await {
             Ok(ready) => {
                 state.ready = Some(ready.clone());
                 state.failure = None;
                 Ok(ready)
             }
             Err(error) => {
-                let count = state.failure.as_ref().map_or(0, |failure| failure.count);
+                let count = self.failures.fetch_add(1, Ordering::Relaxed);
                 let pause = SIGN_IN_PAUSE * 2_u32.saturating_pow(count);
                 state.failure = Some(Failure {
                     error: error.clone(),
-                    count: count + 1,
+                    user,
                     until: Instant::now() + pause.min(LONGEST_SIGN_IN_PAUSE),
                 });
-                Err(error)
+                Ready::after(present, &error)
             }
         }
     }
 
-    async fn sign_in(&self, id: u64) -> Result<Ready, Error> {
-        let mut config = self.config.clone();
-        let mut expires_at = None;
-        if let Some(program) = &self.program {
+    /// Signs the user in. `user` contains the settings of a user with a token of an identity
+    /// provider.
+    async fn sign_in(
+        &self,
+        login: &Login,
+        id: u64,
+        user: Option<Result<Settings, Error>>,
+    ) -> Result<Ready, Error> {
+        let mut config = login.config.clone();
+        let mut lifetime = None;
+        if let Some(program) = &login.program {
             let credentials = program.sign_in().await?;
-            expires_at = credentials.expires_at;
+            lifetime = credentials.lifetime;
             credentials.add_to(&mut config.auth_info);
+        }
+        let user = user.transpose()?;
+        if let Some(user) = &user {
+            let token = user.token(Life::Request).await?;
+            lifetime = Some(token.lifetime);
+            config.auth_info.token = Some(token.text.into());
         }
         Ok(Ready {
             client: build_client(&config, &self.protection)
                 .map_err(|error| Error::from_kube(error, &self.server()))?,
             id,
-            expires_at,
+            lifetime,
+            can_repeat: login.program.is_some(),
+            user,
         })
+    }
+
+    /// Returns a token for a program that cannot renew it. `None` means that the program finds
+    /// its credentials in the kubeconfig.
+    pub async fn program_token(&self, life: Life) -> Result<Option<IdToken>, Error> {
+        let login = self.login(&mut *self.state.lock().await).await?;
+        match &login.oidc {
+            Some(user) => user.settings().await?.token(life).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// Lets the next request sign in again.
     async fn reject(&self, id: u64) {
         let mut state = self.state.lock().await;
-        if let Some(ready) = &mut state.ready
-            && ready.id == id
-        {
-            ready.expires_at = Some(Timestamp::MIN);
+        if state.ready.as_ref().is_some_and(|ready| ready.id == id) {
+            state.ready = None;
         }
     }
 
     /// Sends a request, and returns an answer with a successful status.
     async fn send(&self, call: &Call, is_stream: bool) -> Result<Response<Body>, Error> {
-        let mut can_sign_in = self.program.is_some();
+        let mut has_repeated = false;
         let mut repetitions = 0;
         loop {
             let ready = self.ready().await?;
@@ -228,19 +356,20 @@ impl Connection {
             };
             let status = response.status();
             if status.is_success() {
+                self.failures.store(0, Ordering::Relaxed);
                 return Ok(response);
             }
             // The API server did not run a rejected request, so a repetition is safe.
             if status == StatusCode::UNAUTHORIZED {
                 self.reject(ready.id).await;
-                if std::mem::take(&mut can_sign_in) {
+                if ready.can_repeat && !std::mem::replace(&mut has_repeated, true) {
                     continue;
                 }
             }
             // A caller of a change must see the answer. For example, 429 is the
             // answer to an eviction that a disruption budget forbids.
             if is_busy(status) && call.method == http::Method::GET && repetitions < BUSY_RETRIES {
-                let pause = requested_pause(&response)
+                let pause = requested_pause(response.headers())
                     .unwrap_or(BUSY_PAUSE * 2_u32.pow(repetitions))
                     .min(LONGEST_BUSY_PAUSE);
                 repetitions += 1;
@@ -312,7 +441,7 @@ impl Connection {
     where
         F: Future<Output = kube::Result<T>>,
     {
-        let mut can_sign_in = self.program.is_some();
+        let mut has_repeated = false;
         loop {
             let ready = self.ready().await?;
             let pods = Api::namespaced(ready.client, namespace);
@@ -322,9 +451,12 @@ impl Connection {
                 .map_err(|error| Error::from_kube(error, &self.server()));
             if let Err(Error::Unauthorized) = result {
                 self.reject(ready.id).await;
-                if std::mem::take(&mut can_sign_in) {
+                if ready.can_repeat && !std::mem::replace(&mut has_repeated, true) {
                     continue;
                 }
+            }
+            if result.is_ok() {
+                self.failures.store(0, Ordering::Relaxed);
             }
             return result;
         }
@@ -356,9 +488,15 @@ fn is_undecided(status: StatusCode) -> bool {
     )
 }
 
-fn requested_pause(response: &Response<Body>) -> Option<Duration> {
-    let seconds = response.headers().get(header::RETRY_AFTER)?;
-    Some(Duration::from_secs(seconds.to_str().ok()?.parse().ok()?))
+/// Returns the pause in the header `Retry-After`, which contains seconds or a time.
+pub(crate) fn requested_pause(headers: &HeaderMap) -> Option<Duration> {
+    let text = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
+    if let Ok(seconds) = text.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let end = rfc2822::parse(text).ok()?.timestamp();
+    // A time in the past is no pause.
+    end.duration_since(Timestamp::now()).try_into().ok()
 }
 
 /// Builds a client. The kube crate can build one, too, but without the checks of
@@ -393,14 +531,17 @@ fn build_client(config: &kube::Config, protection: &Protection) -> kube::Result<
     }
 }
 
+#[expect(deprecated, reason = "the other implementation needs a C library")]
+pub(crate) fn cryptography() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// Selects the cryptography of all TLS connections. If the app contains a second
 /// implementation, rustls cannot choose one, and ends the process.
 fn set_cryptography() {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        #[expect(deprecated, reason = "the other implementation needs a C library")]
-        let provider = rustls::crypto::ring::default_provider();
+    if CryptoProvider::get_default().is_none() {
         // An error means that another thread was faster.
-        let _ = provider.install_default();
+        let _ = cryptography().install_default();
     }
 }
 
@@ -441,12 +582,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        os::unix::fs::PermissionsExt as _,
-        sync::atomic::{AtomicU32, Ordering},
-        thread,
-    };
+    use std::{fs, os::unix::fs::PermissionsExt as _, thread};
 
     use serde_json::json;
 
@@ -573,6 +709,147 @@ printf '{"status": {"token": "token-%d"}}' "$(wc -l < runs)"
         cluster.reconnect();
         wait(&|state| *state == WatchState::Live);
         assert_eq!(runs(&server), 3);
+    }
+
+    /// Lists the pods, and returns the credentials that the API server received.
+    fn received(cluster: &Cluster, server: &FakeServer) -> Result<String, Error> {
+        list(cluster)?;
+        let request = server.requests().pop().unwrap();
+        Ok(request.headers["authorization"].clone())
+    }
+
+    fn start_empty_server() -> FakeServer {
+        FakeServer::start(|_, answer| answer.json(200, &json!({"metadata": {}, "items": []})))
+    }
+
+    #[test]
+    fn another_attempt_uses_the_present_kubeconfig() {
+        let server = start_empty_server();
+        let folder = server.folder.path();
+        let write = |user: &Value| write_context(folder, &server.address, user);
+        let cluster = server.connect_as(&json!({"token": "first"}));
+        write(&json!({"token": "second"}));
+        assert_eq!(received(&cluster, &server), Ok("Bearer first".to_owned()));
+        cluster.reconnect();
+        assert_eq!(received(&cluster, &server), Ok("Bearer second".to_owned()));
+
+        // Another kind of credentials needs no new selection of the context.
+        write(&json!({"username": "ada", "password": "hunter2"}));
+        cluster.reconnect();
+        assert!(received(&cluster, &server).unwrap().starts_with("Basic "));
+
+        // The app does not return to the old credentials during an error of the file.
+        fs::write(folder.join("kubeconfig.json"), "{").unwrap();
+        cluster.reconnect();
+        let count = server.requests().len();
+        assert!(list(&cluster).is_err() && list(&cluster).is_err());
+        assert_eq!(server.requests().len(), count);
+        write(&json!({"token": "third"}));
+        assert_eq!(received(&cluster, &server), Ok("Bearer third".to_owned()));
+    }
+
+    #[test]
+    fn another_attempt_never_leads_to_another_server() {
+        let (server, other) = (start_empty_server(), start_empty_server());
+        let folder = server.folder.path();
+        let user = json!({"token": "first"});
+        let cluster = server.connect_as(&user);
+        write_context(folder, &other.address, &user);
+        cluster.reconnect();
+        let count = server.requests().len();
+        for _ in 0..2 {
+            let error = list(&cluster).unwrap_err();
+            assert!(matches!(error, Error::ServerChanged { .. }), "{error:?}");
+        }
+        assert_eq!(
+            (server.requests().len(), other.requests().len()),
+            (count, 0)
+        );
+        write_context(folder, &server.address, &user);
+        assert_eq!(list(&cluster), Ok(0));
+    }
+
+    #[test]
+    fn a_connection_never_loses_the_check_of_the_certificate() {
+        let server = start_empty_server();
+        let folder = server.folder.path();
+        let cluster = server.connect();
+        let context = write_context(folder, &server.address, &json!({}));
+        let path = folder.join("kubeconfig.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        config["clusters"][0]["cluster"]["insecure-skip-tls-verify"] = true.into();
+        fs::write(&path, config.to_string()).unwrap();
+
+        cluster.reconnect();
+        let count = server.requests().len();
+        let is_refused = |error: &Error| error.to_string().contains("certificate");
+        assert!(list(&cluster).is_err_and(|error| is_refused(&error)));
+        let environment = environment(folder);
+        let result = Cluster::connect(&context, &environment, false, &Control::default());
+        assert!(result.is_err_and(|error| is_refused(&error)));
+        assert_eq!(server.requests().len(), count);
+
+        // The list of the contexts shows the changed setting.
+        let context = context.source.contexts().unwrap().remove(0);
+        assert!(context.skips_verification);
+        Cluster::connect(&context, &environment, false, &Control::default()).unwrap();
+    }
+
+    #[test]
+    fn the_pause_grows_until_a_request_succeeds() {
+        let accepts = std::sync::Arc::new(AtomicU32::new(0));
+        let server = FakeServer::start({
+            let accepts = accepts.clone();
+            move |_, answer| match accepts.load(Ordering::SeqCst) {
+                0 => answer.json(401, &unauthorized()),
+                _ => answer.json(200, &json!({"metadata": {}, "items": []})),
+            }
+        });
+        let cluster = connect(&server);
+        let fail = server.folder.path().join("fail");
+        // Returns the pause after a failed sign-in, and ends it.
+        let pause = || {
+            let mut state = cluster.engine.connection.state.blocking_lock();
+            let failure = state.failure.as_mut().unwrap();
+            let now = Instant::now();
+            let pause = failure.until - now;
+            failure.until = now;
+            pause.as_secs_f32().round()
+        };
+        fs::write(&fail, "").unwrap();
+        assert!(matches!(list(&cluster), Err(Error::Authentication { .. })));
+        assert_eq!(pause(), 5.);
+        // The program returns a token again, but the API server rejects it.
+        fs::remove_file(&fail).unwrap();
+        assert_eq!(list(&cluster), Err(Error::Unauthorized));
+        fs::write(&fail, "").unwrap();
+        assert!(matches!(list(&cluster), Err(Error::Authentication { .. })));
+        assert_eq!(pause(), 10.);
+
+        fs::remove_file(&fail).unwrap();
+        accepts.store(1, Ordering::SeqCst);
+        assert_eq!(list(&cluster), Ok(0));
+        fs::write(&fail, "").unwrap();
+        accepts.store(0, Ordering::SeqCst);
+        assert!(matches!(list(&cluster), Err(Error::Authentication { .. })));
+        assert_eq!(pause(), 5.);
+    }
+
+    #[test]
+    fn a_requested_pause_has_two_forms() {
+        let pause = |text: &str| {
+            let value = HeaderValue::from_str(text).unwrap();
+            requested_pause(&HeaderMap::from_iter([(header::RETRY_AFTER, value)]))
+        };
+        assert_eq!(pause("90"), Some(Duration::from_secs(90)));
+        let end = Timestamp::now() + Duration::from_secs(90);
+        let end = end.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let rest = pause(&end).unwrap();
+        assert!(rest > Duration::from_secs(60) && rest <= Duration::from_secs(90));
+        for text in ["Sun, 06 Nov 1994 08:49:37 GMT", "soon", "-1", ""] {
+            assert_eq!(pause(text), None, "{text}");
+        }
+        assert_eq!(requested_pause(&HeaderMap::new()), None);
     }
 
     #[test]

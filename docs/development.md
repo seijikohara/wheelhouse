@@ -1,9 +1,10 @@
 # Development
 
-## Checks
+The document is for developers who test Wheelhouse with a real API server, measure the app, or render the images. For the build and the source code, read [Contribute to Wheelhouse](../CONTRIBUTING.md).
 
-Run these commands before each commit. The continuous integration runs the same
-checks.
+## Run the checks
+
+Run the following commands before each commit. The continuous integration runs the same checks:
 
 ```sh
 cargo fmt --all --check
@@ -12,33 +13,30 @@ cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
-These tests need no cluster.
+The checks need no cluster.
 
-## Tests with a real API server
+## Run the tests with a real API server
 
-Some tests of `wheelhouse_core` need a real API server, so `cargo test` ignores
-them. The script `script/test-cluster` starts a disposable cluster for them. The
-script needs a Mac with Apple silicon, and about 2 GB of free space.
+Some tests of `wheelhouse_core` need a real API server, so `cargo test` ignores the tests.
+The script `script/test-cluster` starts a disposable cluster for the tests.
 
-1. Create an empty folder. The script downloads the servers into this folder, and
-   compares their checksums.
+| Requirement | Value |
+| --- | --- |
+| Mac | Apple silicon |
+| Free space | About 2 GB |
+| Time for all tests | About two minutes after the build |
+
+1. Create an empty folder, and start the cluster. The script downloads the servers into the folder, and compares their checksums.
 
    ```sh
    folder="$(mktemp -d)"
    script/test-cluster start "$folder"
    ```
 
-2. Run all tests. The last test creates 10,000 pods, so it runs alone. The tests
-   need about two minutes after the build.
+2. Run all tests. The last test creates 10,000 pods, so the test runs alone.
 
    ```sh
    script/test-cluster test "$folder"
-   ```
-
-   To run some of the tests, add a part of their names.
-
-   ```sh
-   script/test-cluster test "$folder" drain
    ```
 
 3. Stop the cluster. The command also deletes the data of the cluster.
@@ -47,55 +45,55 @@ script needs a Mac with Apple silicon, and about 2 GB of free space.
    script/test-cluster stop "$folder"
    ```
 
-The API server, the scheduler, and the controllers are the programs of
-Kubernetes. [kwok](https://kwok.sigs.k8s.io) simulates the node and the
-containers. The simulation differs from a real node in these points:
+To run only some of the tests, add a part of their names:
 
-- A shell in a container runs its commands on the Mac.
-- A log comes from a file that the test writes.
-- A command with an error returns no exit code in the format of Kubernetes.
-- The node needs about five minutes to delete 10,000 pods. During this time, new
-  pods start late, and other tests can fail. Wait until `kubectl get namespaces`
-  shows no old namespace, or start the cluster again.
+```sh
+script/test-cluster test "$folder" drain
+```
 
-### Safety
+### Know the differences from a real cluster
 
-The tests and the script never read or change `~/.kube/config`.
+The API server, the scheduler, and the controllers are the programs of Kubernetes.
+[kwok](https://kwok.sigs.k8s.io) simulates the node and the containers. The simulation differs from a real node:
+
+- **Shells:** A shell in a container runs its commands on the Mac.
+- **Logs:** A log comes from a file that the test writes.
+- **Exit codes:** A command with an error returns no exit code in the format of Kubernetes.
+- **Deletion of many pods:** The node needs about five minutes to delete 10,000 pods. Until the end of the deletion, other pods start late, and other tests can fail.
+
+> [!TIP]
+> After the test with 10,000 pods, wait until `kubectl get namespaces` shows no old namespace, or start the cluster again.
+
+### Protect real clusters
+
+The tests and the script never read or change `~/.kube/config`:
 
 - The script passes its own kubeconfig to each program.
 - All servers accept only connections from the Mac.
 - The tests accept only a server at `https://127.0.0.1:`.
 
-Follow the same rules in new tests. A test that uses the settings of the
-terminal could change a cluster that people use.
+> [!WARNING]
+> Follow the same rules in each test that you add.
+> A test that uses the settings of the terminal could change a cluster that people use.
 
-## Measurements
+## Measure the operations
 
-The example `measure` creates 10,000 pods in the disposable cluster, and prints
-the time of the most frequent operations.
+The example `measure` creates 10,000 pods in the disposable cluster, and prints the time of the most frequent operations:
 
 ```sh
 cargo run --release --package wheelhouse_core --example measure -- "$folder/kubeconfig"
 ```
 
-## Images of the documentation
+## Render the images of the documentation
 
-The example `screenshots` draws the window with an invented cluster, and saves the
-images. It connects to no cluster, and it needs no permission to record the screen.
+The example `screenshots` draws the window with an invented cluster, and saves the images.
+The example connects to no cluster, and needs no permission to record the screen.
 
-```sh
-cargo run --package wheelhouse --example screenshots -- docs/images
-```
+| Goal | Command |
+| --- | --- |
+| Render the images of the documentation | `cargo run --package wheelhouse --example screenshots -- docs/images` |
+| Render only the images with `review` in their names | `cargo run --package wheelhouse --example screenshots -- docs/images review` |
+| Also render the states that the documentation does not show | `cargo run --package wheelhouse --example screenshots -- "$(mktemp -d)" --all` |
+| Render the window in its smallest size | `cargo run --package wheelhouse --example screenshots -- "$(mktemp -d)" --small` |
 
-To render only some of the images, add a part of their names.
-
-```sh
-cargo run --package wheelhouse --example screenshots -- docs/images review
-```
-
-With the option `--all`, the example also renders the states that the documentation
-does not show. Use another folder for them.
-
-```sh
-cargo run --package wheelhouse --example screenshots -- "$(mktemp -d)" --all
-```
+With `--all` or `--small`, use another folder than `docs/images`.

@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Window,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -22,7 +23,7 @@ use crate::{
     model::{
         ClusterModel,
         proposal::Proposals,
-        secret::{readable_yaml, restore_values},
+        secret::{has_hidden_values, readable_yaml, restore_values},
     },
     theme::CAPTION,
     ui::{
@@ -127,7 +128,7 @@ impl YamlView {
         self.problem = None;
         cx.notify();
         let edited = match Object::parse_manifest(&text) {
-            Ok(objects) if objects.len() == 1 => restore_values(&objects[0], &self.object),
+            Ok(objects) if objects.len() == 1 => restore_values(&objects[0], Some(&self.object)),
             Ok(_) => {
                 self.problem = Some("The text must describe exactly one object.".to_owned());
                 return;
@@ -137,6 +138,14 @@ impl YamlView {
                 return;
             }
         };
+        if has_hidden_values(&edited) {
+            self.problem = Some(
+                "The Secret contains a hidden value that Wheelhouse does not know. Enter the \
+                 value, or use the original key."
+                    .to_owned(),
+            );
+            return;
+        }
         let proposal = {
             let proposals = Proposals::new(self.model.read(cx));
             proposals.edit(&self.reference, (*self.object).clone(), edited)
@@ -208,6 +217,10 @@ impl Render for YamlView {
         let problem = self.problem.clone().map(|problem| {
             let red = cx.theme().red;
             div()
+                .id("yaml-problem")
+                .test_support()
+                .role(Role::Note)
+                .aria_label(problem.clone())
                 .px_4()
                 .pb_2()
                 .child(banner(IconName::OctagonAlert, red, problem, cx))

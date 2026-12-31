@@ -38,6 +38,7 @@
 
 mod access;
 mod changes;
+mod check;
 mod cluster;
 #[cfg(test)]
 mod cluster_tests;
@@ -45,6 +46,7 @@ mod collection;
 mod connection;
 mod control;
 mod credentials;
+mod definition;
 mod discovery;
 mod drain;
 mod engine;
@@ -57,6 +59,8 @@ mod kubeconfig;
 mod lines;
 mod logs;
 mod object;
+mod oidc;
+mod owners;
 mod pods;
 mod process;
 mod protection;
@@ -75,16 +79,21 @@ mod watch;
 
 pub use access::{Action, PermissionRule, Permissions};
 pub use changes::{Change, Changed, Propagation, ReviewedChange};
+pub use check::Check;
 pub use cluster::{Cluster, ClusterVersion};
 pub use collection::{Collection, Keyed, Update, WatchState};
 pub use control::Control;
 pub use drain::{DrainOptions, DrainPlan, DrainPod, DrainProgress, RemainingPod};
 pub use error::{Error, FieldConflict, ProgramMessage};
 pub use forward::ForwardStatus;
-pub use helm::{Release, ReleaseContent};
+pub use helm::{
+    ChartLocation, HELM_STOP_TIME, Release, ReleaseContent, ReleaseStore, ReleaseUpgrade, Releases,
+    ReviewedUpgrade,
+};
 pub use kubeconfig::{Context, KubeconfigSource};
 pub use logs::{LogLine, LogQuery, LogSource, LogUpdate};
 pub use object::{Content, Object};
+pub use owners::Notice;
 pub use relations::{Event, Relative, Relatives};
 pub use resource::{ObjectKey, ObjectRef, Owner, Resource, ResourceType, Section};
 pub use rollout::Revision;

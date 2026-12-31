@@ -1,6 +1,10 @@
 //! The columns and the order of a list, without its appearance.
 
-use std::{cmp::Ordering, collections::HashMap, sync::Arc};
+use std::{
+    cmp::{Ordering, Reverse},
+    collections::HashMap,
+    sync::Arc,
+};
 
 use gpui_kit::SharedString;
 use jiff::Timestamp;
@@ -317,21 +321,34 @@ pub fn fitting(columns: &[ListColumn], entries: &[Entry], width: f32) -> Vec<Lis
         Value::State => 6,
         Value::Name => 7,
     };
-    loop {
-        let widths = columns.iter().map(|column| column.width.unwrap_or(name));
-        if widths.sum::<f32>() <= width {
-            return columns;
-        }
+    fit(
+        &mut columns,
+        width,
+        |column| column.width.unwrap_or(name),
+        |column| column.width.map(|_| importance(column.value)),
+    );
+    columns
+}
+
+/// Removes the least important columns until the others fit into a width in rem. A column
+/// without an importance always stays.
+pub fn fit<T>(
+    columns: &mut Vec<T>,
+    width: f32,
+    needed: impl Fn(&T) -> f32,
+    importance: impl Fn(&T) -> Option<u8>,
+) {
+    while columns.iter().map(&needed).sum::<f32>() > width {
         // Of two equal columns, the right one disappears.
         let least = columns
             .iter()
             .enumerate()
-            .filter(|(_, column)| column.width.is_some())
-            .min_by_key(|(index, column)| (importance(column.value), std::cmp::Reverse(*index)));
-        match least {
-            Some((index, _)) => columns.remove(index),
-            None => return columns,
+            .filter_map(|(index, column)| Some((importance(column)?, Reverse(index))))
+            .min();
+        let Some((_, Reverse(index))) = least else {
+            return;
         };
+        columns.remove(index);
     }
 }
 

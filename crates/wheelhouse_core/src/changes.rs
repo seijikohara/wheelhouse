@@ -1,6 +1,6 @@
 //! Changes the objects of a cluster.
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::OnceLock, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -9,10 +9,12 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Error, FieldConflict,
+    check::{Check, Deletion, check_deletions},
     connection::Connection,
     discovery::discover,
     error::missing,
     object::{Content, Object},
+    owners::{Notice, resolve_owners},
     request::{Call, FIELD_MANAGER, PatchKind},
     resource::{ObjectRef, Resource, ResourceType, find_type, split_api_version},
     rollout,
@@ -23,7 +25,7 @@ const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
 /// The annotation of a job that a person started.
 const INSTANTIATE: &str = "cronjob.kubernetes.io/instantiate";
 /// The labels that the job controller adds to the pods of a job.
-const JOB_LABELS: [&str; 4] = [
+pub(crate) const JOB_LABELS: [&str; 4] = [
     "controller-uid",
     "job-name",
     "batch.kubernetes.io/controller-uid",
@@ -34,7 +36,7 @@ const ATTEMPTS: u32 = 5;
 /// The pause before the second attempt. Each later pause takes twice the time. The
 /// controllers change the state of an object several times within a moment.
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
-/// The number of objects that a preview reads at the same time.
+/// The number of objects or changes that a preview reads at the same time.
 const PARALLEL_PREVIEWS: usize = 8;
 /// The kind of a custom type definition.
 const DEFINITION: &str = "CustomResourceDefinition";
@@ -55,6 +57,10 @@ pub enum Change {
         /// Whether to take over the fields that other programs manage. Otherwise,
         /// such a field is a conflict.
         is_forced: bool,
+        /// Whether the objects take the place of deleted ones. The change then waits
+        /// for the end of a deletion, and has no references to owners that do not
+        /// exist. See [`ReviewedChange::notices`].
+        replaces_deleted: bool,
     },
     /// Changes an object as the user edited it. Only the edited fields change. If
     /// another program changed the same fields, the result is a conflict.
@@ -171,6 +177,8 @@ pub struct ReviewedChange {
     /// means that the object did not exist.
     seen: Vec<Option<Object>>,
     effect: Vec<Changed>,
+    pub(crate) check: Check,
+    pub(crate) notices: Vec<Notice>,
 }
 
 impl ReviewedChange {
@@ -179,10 +187,18 @@ impl ReviewedChange {
             change,
             seen,
             effect,
+            check: Check::Accepted,
+            notices: Vec::new(),
         }
     }
 
-    /// Returns the change.
+    /// Returns what the user must know before the change.
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
+    }
+
+    /// Returns the change. The objects of [`Change::Apply`] can have fewer owners than
+    /// the ones of the preview.
     pub fn change(&self) -> &Change {
         &self.change
     }
@@ -191,20 +207,120 @@ impl ReviewedChange {
     pub fn effect(&self) -> &[Changed] {
         &self.effect
     }
+
+    /// Returns whether the API server accepts the change. Only a deletion has another
+    /// answer than [`Check::Accepted`], because the preview of each other change fails.
+    pub fn check(&self) -> &Check {
+        &self.check
+    }
 }
 
-/// Shows the effect of a change, and changes nothing.
+/// Shows the effect of each change, and changes nothing. The checks of the deletions
+/// follow after the other requests, because they have a common limit of time.
 pub(crate) async fn preview(
+    connection: &Connection,
+    default_namespace: &str,
+    changes: &[Change],
+) -> Vec<Result<ReviewedChange, Error>> {
+    // Without a connection, each other request would wait for the same error.
+    let outage = OnceLock::new();
+    let mut reviewed: Vec<_> = stream::iter(changes)
+        .map(async |change| {
+            if let Some(error) = outage.get() {
+                return Err(Error::clone(error));
+            }
+            let result = preview_one(connection, default_namespace, change).await;
+            if let Err(error) = &result
+                && error.is_temporary()
+            {
+                // The first error stays.
+                let _ = outage.set(error.clone());
+            }
+            result
+        })
+        .buffered(PARALLEL_PREVIEWS)
+        .collect()
+        .await;
+    let (positions, deletions): (Vec<usize>, Vec<Deletion<'_>>) = changes
+        .iter()
+        .zip(&reviewed)
+        .enumerate()
+        .filter_map(|(position, (change, reviewed))| {
+            let before = reviewed.as_ref().ok()?.seen.first()?.as_ref()?;
+            Some((position, deletion(change, before)?))
+        })
+        .unzip();
+    let answers = check_deletions(connection, &deletions).await;
+    for (position, answer) in positions.into_iter().zip(answers) {
+        match answer {
+            // The object can disappear after the first look.
+            Check::Refused(error @ Error::NotFound(_)) => reviewed[position] = Err(error),
+            answer => {
+                if let Ok(reviewed) = &mut reviewed[position] {
+                    reviewed.check = answer;
+                }
+            }
+        }
+    }
+    reviewed
+}
+
+async fn preview_one(
     connection: &Connection,
     default_namespace: &str,
     change: &Change,
 ) -> Result<ReviewedChange, Error> {
-    let outcomes = run(connection, default_namespace, change, None).await?;
+    let mut change = change.clone();
+    let mut notices = Vec::new();
+    if let Change::Apply {
+        objects,
+        replaces_deleted: true,
+        ..
+    } = &mut change
+    {
+        (*objects, notices) = resolve_owners(connection, objects, default_namespace).await?;
+    }
+    let outcomes = run(connection, default_namespace, &change, None).await?;
+    if matches!(change, Change::Apply { .. }) {
+        let ending = outcomes.iter().filter(|outcome| {
+            let before = outcome.changed.before.as_ref();
+            before.is_some_and(Object::is_ending)
+        });
+        notices.extend(ending.map(|outcome| Notice::Ending(outcome.changed.object.clone())));
+    }
+    let outcomes = outcomes.into_iter();
     let (seen, effect) = outcomes
-        .into_iter()
         .map(|outcome| (outcome.seen, outcome.changed))
         .unzip();
-    Ok(ReviewedChange::new(change.clone(), seen, effect))
+    let reviewed = ReviewedChange::new(change, seen, effect);
+    Ok(ReviewedChange {
+        notices,
+        ..reviewed
+    })
+}
+
+/// Returns the deletion of an object that the app read. Returns `None` for another
+/// change.
+fn deletion<'a>(change: &'a Change, before: &Object) -> Option<Deletion<'a>> {
+    let Change::Delete {
+        object,
+        propagation,
+        grace_seconds,
+    } = change
+    else {
+        return None;
+    };
+    let mut options = json!({
+        "apiVersion": "v1",
+        "kind": "DeleteOptions",
+        "propagationPolicy": propagation.policy(),
+        // Another object can take the name before the deletion.
+        "preconditions": {"uid": before.uid()},
+    });
+    if let Some(seconds) = grace_seconds {
+        options["gracePeriodSeconds"] = (*seconds).into();
+    }
+    Some(Deletion { object, options })
 }
 
 /// Runs a change. The function fails if an object is not the one that the user saw.
@@ -253,19 +369,20 @@ async fn run(
 ) -> Result<Vec<Outcome>, Error> {
     let changer = Changer { connection, seen };
     let outcome = match change {
-        Change::Apply { objects, is_forced } => {
-            return changer.apply(objects, *is_forced, default_namespace).await;
+        Change::Apply {
+            objects,
+            is_forced,
+            replaces_deleted,
+        } => {
+            let options = (*is_forced, *replaces_deleted);
+            return changer.apply(objects, options, default_namespace).await;
         }
         Change::Edit {
             object,
             original,
             edited,
         } => changer.edit(object, original, edited).await,
-        Change::Delete {
-            object,
-            propagation,
-            grace_seconds,
-        } => changer.delete(object, *propagation, *grace_seconds).await,
+        Change::Delete { object, .. } => changer.delete(change, object).await,
         Change::Restart(object) => changer.restart(object).await,
         Change::Undo { object, revision } => {
             let patch = async |before: &Object| {
@@ -445,17 +562,19 @@ impl Changer<'_> {
         })
     }
 
+    /// Creates or changes the objects of a manifest. `options` are the ones of
+    /// [`Change::Apply`].
     async fn apply(
         &self,
         objects: &[Object],
-        is_forced: bool,
+        options: (bool, bool),
         default_namespace: &str,
     ) -> Result<Vec<Outcome>, Error> {
         let mut resources = discover(self.connection).await?;
         check_unique(&resources, objects, default_namespace)?;
         let apply = async |resources: &[Resource], index: usize, object: &Object| {
             let reference = reference_of(resources, object, default_namespace)?;
-            self.apply_one(index, &reference, object, is_forced).await
+            self.apply_one(index, &reference, object, options).await
         };
         if self.seen.is_none() {
             let resources = &resources;
@@ -512,7 +631,7 @@ impl Changer<'_> {
         index: usize,
         reference: &ObjectRef,
         object: &Object,
-        is_forced: bool,
+        (is_forced, replaces_deleted): (bool, bool),
     ) -> Result<Outcome, Error> {
         repeat(async || {
             let before = match self.connection.object(reference).await {
@@ -521,6 +640,15 @@ impl Changer<'_> {
                 Err(error) => return Err(error),
             };
             self.compare(index, reference, before.as_ref(), Same::Content)?;
+            // The new content would disappear together with the old object.
+            if replaces_deleted && before.as_ref().is_some_and(Object::is_ending) {
+                return Err(Error::NotPossible(format!(
+                    "The cluster still deletes the {} {:?}. Wait until it disappears, and \
+                     review the change again",
+                    object.kind(),
+                    object.name()
+                )));
+            }
             let patch = object.json().clone();
             let patch = match &before {
                 Some(before) => tie(patch, before, Same::Content),
@@ -581,28 +709,15 @@ impl Changer<'_> {
             .await
     }
 
-    async fn delete(
-        &self,
-        object: &ObjectRef,
-        propagation: Propagation,
-        grace_seconds: Option<u32>,
-    ) -> Result<Outcome, Error> {
+    /// Deletes an object. A preview only reads the object, and [`preview`] then asks for
+    /// the checks.
+    async fn delete(&self, change: &Change, object: &ObjectRef) -> Result<Outcome, Error> {
         let path = object.path();
         let before = self.read(object, &path, Same::Object).await?;
-        let mut options = json!({
-            "apiVersion": "v1",
-            "kind": "DeleteOptions",
-            "propagationPolicy": propagation.policy(),
-            // Another object can take the name before the deletion.
-            "preconditions": {"uid": before.uid()},
-        });
-        if let Some(seconds) = grace_seconds {
-            options["gracePeriodSeconds"] = seconds.into();
-        }
-        // A preview must not send a deletion. The API server ignores the parameter
-        // for a preview if the request has options.
-        if self.seen.is_some() {
-            let result = self.connection.value(&Call::delete(&*path, &options)).await;
+        let is_real = self.seen.is_some();
+        if let Some(deletion) = deletion(change, &before).filter(|_| is_real) {
+            let call = Call::delete(&*path, &deletion.options);
+            let result = self.connection.value(&call).await;
             if let Err(Error::Conflict { .. }) = result {
                 self.read(object, &path, Same::Object).await?;
             }

@@ -22,9 +22,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         v_flex,
     },
-    div,
-    prelude::FluentBuilder as _,
-    px,
+    div, px,
 };
 use jiff::Timestamp;
 use wheelhouse_core::{
@@ -33,6 +31,7 @@ use wheelhouse_core::{
 };
 use wheelhouse_insight::{Health, Summary, summarize};
 
+pub(super) use self::table::fit;
 use self::table::{Entry, Layout, ListColumn, Load, Sort, Value};
 use crate::{
     actions::{
@@ -57,6 +56,8 @@ const PAGE: isize = 20;
 /// The time for which a changed row has another color.
 const CHANGE_TIME: Duration = Duration::from_millis(800);
 const SEARCH_WIDTH: f32 = 220.;
+/// The narrowest place for the search and the button beside it in pixels.
+const TOOLS_WIDTH: f32 = 180.;
 
 /// Something that the window does for the list.
 #[derive(Clone, Debug)]
@@ -391,6 +392,7 @@ impl ListPage {
         // One state does not help to find anything.
         let has_several = healths.len() > 1 || self.health.is_some();
         h_flex()
+            .flex_wrap()
             .gap_1()
             .children(
                 healths
@@ -434,11 +436,28 @@ impl ListPage {
         };
         let has_wide = self.layout.has_wide;
         let can_be_wide = self.rows.columns().iter().any(|column| column.is_wide);
+        let label = if has_wide {
+            "Show fewer columns"
+        } else {
+            "Show all columns"
+        };
+        let wide_columns = can_be_wide.then(|| {
+            icon_button("wide-columns", IconName::Columns3, label)
+                .selected(has_wide)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.layout.has_wide = !this.layout.has_wide;
+                    this.arrange(cx);
+                }))
+        });
+        // The tools move to a second line in a narrow list.
         h_flex()
             .flex_none()
-            .h_12()
-            .gap_3()
+            .flex_wrap()
+            .min_h_12()
+            .gap_x_3()
+            .gap_y_1()
             .px_4()
+            .py_1p5()
             .child(
                 h_flex()
                     .flex_none()
@@ -454,29 +473,22 @@ impl ListPage {
                     .child(caption(count, cx)),
             )
             .child(self.render_healths(cx))
-            .child(div().flex_1())
-            .when(can_be_wide, |this| {
-                let label = if has_wide {
-                    "Show fewer columns"
-                } else {
-                    "Show all columns"
-                };
-                this.child(
-                    icon_button("wide-columns", IconName::Columns3, label)
-                        .selected(has_wide)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.layout.has_wide = !this.layout.has_wide;
-                            this.arrange(cx);
-                        })),
-                )
-            })
             .child(
-                div().w(px(SEARCH_WIDTH)).flex_shrink_1().child(
-                    Input::new(&self.search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small()),
-                ),
+                h_flex()
+                    .flex_1()
+                    .min_w(px(TOOLS_WIDTH))
+                    .justify_end()
+                    .gap_3()
+                    .children(wide_columns)
+                    .child(
+                        div().w(px(SEARCH_WIDTH)).flex_shrink_1().child(
+                            Input::new(&self.search)
+                                .id("search-objects")
+                                .small()
+                                .cleanable(true)
+                                .prefix(Icon::new(IconName::Search).small()),
+                        ),
+                    ),
             )
     }
 
