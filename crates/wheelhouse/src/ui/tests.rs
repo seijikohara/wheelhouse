@@ -782,7 +782,8 @@ fn the_details_show_the_history_of_the_use(cx: &mut TestAppContext) {
     app.engine.staging.forbid("PodMetrics");
     app.wait(Duration::from_secs(31));
     app.show_tab(pod, DetailTab::Overview);
-    assert!(app.has("cpu-history"));
+    let cpu = app.shown_in("cpu-history");
+    assert!(cpu.contains(" last, ") && !cpu.contains(" now"), "{cpu}");
     let note = app.shown_in("usage-note");
     assert!(note.contains("Install metrics-server"), "{note}");
 }

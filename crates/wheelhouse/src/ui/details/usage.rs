@@ -30,10 +30,16 @@ impl DetailsPanel {
     /// are no measurements.
     pub(super) fn render_history(&self, object: &Object, cx: &App) -> Option<AnyElement> {
         let usage = self.model.read(cx).usage();
-        let problem = if object.kind() == "Node" {
-            &usage.node_problem
+        let (measured, problem) = if object.kind() == "Node" {
+            (&usage.nodes, &usage.node_problem)
         } else {
-            &usage.pod_problem
+            (&usage.pods, &usage.pod_problem)
+        };
+        // The history can end before the latest measurements, such as for a stopped pod.
+        let latest = if measured.contains_key(object.key()) {
+            "now"
+        } else {
+            "last"
         };
         let history = usage.history(object.key(), object.created_at());
         // A pod that does not run has no measurements.
@@ -45,7 +51,7 @@ impl DetailsPanel {
                    read: fn(&Amounts) -> Option<u64>,
                    print: fn(u64) -> String| {
             let graph = graph(&history, read)?;
-            Some(render_graph(id, name, graph, print, cx))
+            Some(render_graph(id, name, graph, latest, print, cx))
         };
         let rows: Vec<Div> = [
             row("cpu-history", "CPU", |used| used.cpu_millis, format::cpu),
@@ -80,16 +86,18 @@ fn problem_text(error: &Error) -> String {
     format!("{}.", plain(error).trim_end_matches('.'))
 }
 
-/// Draws an amount over the time, and describes it in words.
+/// Draws an amount over the time, and describes it in words. `latest` names the time of the
+/// last value.
 fn render_graph(
     id: &'static str,
     name: &'static str,
     graph: Graph,
+    latest: &'static str,
     print: fn(u64) -> String,
     cx: &App,
 ) -> Div {
     let text = format!(
-        "{} now, {} to {} in {}",
+        "{} {latest}, {} to {} in {}",
         print(graph.latest),
         print(graph.lowest),
         print(graph.highest),

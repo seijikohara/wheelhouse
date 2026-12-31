@@ -22,6 +22,10 @@ const MAX_ALL_SAMPLES: usize = 100_000;
 /// The longest time between two samples that a line connects. It is twice the longest
 /// interval of the settings. A longer time means that the app did not measure.
 const LONGEST_STEP: SignedDuration = SignedDuration::from_mins(10);
+/// The time by which a measurement can be older than the previous one. Each replica of
+/// the metrics server measures at its own time, about once a minute. A longer time means
+/// that the clock of the server went back.
+const REPLICA_DIFFERENCE: SignedDuration = SignedDuration::from_mins(2);
 
 /// The latest measurements, and the earlier ones.
 #[derive(Default)]
@@ -120,9 +124,15 @@ impl History {
                     measured_at: now,
                 });
             series.measured_at = now;
-            // The server returns a measurement again until it has the next one.
-            if series.samples.back().is_some_and(|last| last.at >= at) {
-                continue;
+            if let Some(last) = series.samples.back() {
+                if last.at.duration_since(at) > REPLICA_DIFFERENCE {
+                    // The earlier samples would hide the new ones until the clock reaches
+                    // their times.
+                    series.samples.clear();
+                } else if last.at >= at {
+                    // The server returns a measurement again until it has the next one.
+                    continue;
+                }
             }
             series.samples.push_back(Sample {
                 at,
@@ -287,6 +297,23 @@ mod tests {
         // The set created the pod again with the same name.
         let history = usage.history(&key("db-0"), Some(after(10)));
         assert_eq!(history, [(after(15), cpu(1)), (after(30), cpu(1))]);
+    }
+
+    #[test]
+    fn a_clock_that_goes_back_starts_the_history_again() {
+        let mut usage = Usage::default();
+        for (seconds, expected) in [
+            (0, vec![0]),
+            (3_600, vec![0, 3_600]),
+            // Two replicas of the metrics server measure at different times.
+            (3_600 - 60, vec![0, 3_600]),
+            (600, vec![600]),
+            (630, vec![600, 630]),
+        ] {
+            let pods = vec![measurement("api", seconds, 1)];
+            usage.record(Ok(pods), Ok(Vec::new()), Instant::now());
+            assert_eq!(times(&usage, "api"), expected);
+        }
     }
 
     #[test]

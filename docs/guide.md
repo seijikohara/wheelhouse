@@ -243,7 +243,8 @@ The overview shows environment variables. If a pod contains a value directly, th
 ### See the history of CPU and memory
 
 The overview of a pod or a node shows two graphs, **CPU** and **Memory**.
-Each graph starts at zero. The text below it contains the present, the lowest, and the highest amount.
+Each graph starts at zero. The text below it contains the latest, the lowest, and the highest amount.
+The word **last** instead of **now** means that the cluster no longer measures the pod or the node.
 
 - **Start:** Wheelhouse records the use only while the context is connected.
 - **End:** A graph covers at most one hour. Wheelhouse keeps the values in memory, and deletes them when you close the tab of the context.
