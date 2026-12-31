@@ -635,3 +635,20 @@ fn a_click_on_an_object_that_disappears_selects_no_new_object(cx: &mut TestAppCo
     assert_eq!(app.shown_names(), ["b", "d", "f"]);
     assert!(app.selected_names().is_empty());
 }
+
+#[gpui_kit::test]
+fn an_update_keeps_the_texts_of_the_other_rows(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    let list = app.list();
+    let ids = |app: &TestApp<'_>| list.read_with(app.cx, |list, _| list.shown_ids());
+    let is_same = |first: &str, second: &str| std::ptr::eq(first.as_ptr(), second.as_ptr());
+    let before = ids(&app);
+    assert_eq!(before, ["shop/b", "shop/d", "shop/f"]);
+    app.remove_config_map("b");
+    app.add_config_map("e");
+    let after = ids(&app);
+    assert_eq!(after, ["shop/d", "shop/e", "shop/f"]);
+    assert!(is_same(&after[0], &before[1]));
+    assert!(is_same(&after[2], &before[2]));
+}

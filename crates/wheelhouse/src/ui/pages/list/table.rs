@@ -3,6 +3,7 @@
 use std::{
     cmp::{Ordering, Reverse},
     collections::HashMap,
+    iter::Peekable,
     sync::Arc,
 };
 
@@ -83,10 +84,20 @@ pub struct Load {
 }
 
 impl Entry {
-    pub fn new(row: Arc<Row>, summary: Option<Summary>, load: Option<Load>) -> Self {
-        let namespace = row.key.namespace.as_deref().unwrap_or_default();
+    /// Creates the entry of a row. An unchanged row keeps its `id`, because a new text for
+    /// each row takes time in a long list.
+    pub fn new(
+        row: Arc<Row>,
+        id: Option<SharedString>,
+        summary: Option<Summary>,
+        load: Option<Load>,
+    ) -> Self {
+        let id = id.unwrap_or_else(|| {
+            let namespace = row.key.namespace.as_deref().unwrap_or_default();
+            format!("{namespace}/{}", row.key.name).into()
+        });
         Self {
-            id: format!("{namespace}/{}", row.key.name).into(),
+            id,
             row,
             summary,
             load,
@@ -180,6 +191,19 @@ impl Entry {
             }
         })
     }
+}
+
+/// Returns the `id` of an unchanged row. The earlier entries and the rows of the successive
+/// calls are in the order of the keys.
+pub fn known_id(
+    earlier: &mut Peekable<impl Iterator<Item = Entry>>,
+    row: &Arc<Row>,
+) -> Option<SharedString> {
+    let is_same = |entry: &Entry| Arc::ptr_eq(&entry.row, row);
+    if !earlier.peek().is_some_and(is_same) {
+        while earlier.next_if(|entry| entry.row.key < row.key).is_some() {}
+    }
+    earlier.next_if(is_same).map(|entry| entry.id)
 }
 
 /// Returns the position of a state in the order of its urgency.
@@ -460,6 +484,7 @@ mod tests {
         };
         Entry::new(
             row(name, vec![Cell::Number(1.)], &labels),
+            None,
             Some(summary),
             None,
         )

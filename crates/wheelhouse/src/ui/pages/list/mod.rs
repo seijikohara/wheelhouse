@@ -15,7 +15,8 @@ use futures_util::StreamExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    Window,
     base::{
         SelectionChange,
         actions::{
@@ -273,6 +274,7 @@ impl ListPage {
         let is_node = self.id.kind == "Node";
         let mut derived = HashMap::with_capacity(self.derived.len());
         let mut entries = Vec::with_capacity(self.rows.items().len());
+        let mut earlier = mem::take(&mut self.entries).into_iter().peekable();
         for row in self.rows.items() {
             let object = model.object(&self.id, &row.key);
             let measurement = usage.and_then(|usage| usage.get(&row.key));
@@ -310,6 +312,7 @@ impl ListPage {
             });
             entries.push(Entry::new(
                 row.clone(),
+                table::known_id(&mut earlier, row),
                 value.as_ref().and_then(|value| value.summary.clone()),
                 value.as_ref().and_then(|value| value.load),
             ));
@@ -452,6 +455,12 @@ impl ListPage {
     #[cfg(test)]
     pub fn shown_row(&self, row: usize) -> Arc<Row> {
         self.shown[row].row.clone()
+    }
+
+    /// Returns the texts that identify the visible rows in the table.
+    #[cfg(test)]
+    pub fn shown_ids(&self) -> Vec<SharedString> {
+        self.shown.iter().map(|entry| entry.id.clone()).collect()
     }
 
     /// Returns how often the table read the key of a row.
