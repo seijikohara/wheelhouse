@@ -1,7 +1,7 @@
 //! The changes that a user can review before the app performs them.
 
 use wheelhouse_core::{
-    Change, Content, DrainOptions, DrainPlan, Object, ObjectRef, Propagation, Release,
+    Change, Content, DrainOptions, DrainPlan, Object, ObjectRef, Propagation, Release, ReleaseStore,
 };
 use wheelhouse_insight::{self as insight, Operation, RelationKind};
 
@@ -699,12 +699,20 @@ impl<'a> Proposals<'a> {
         }
     }
 
+    fn helm_release<'b>(&'b self, release: &'b Release) -> insight::HelmRelease<'b> {
+        insight::HelmRelease {
+            context: &self.model.context().name,
+            namespace: &release.namespace,
+            name: &release.name,
+            // The command stays short for the default of Helm.
+            driver: (release.store != ReleaseStore::default()).then(|| release.store.driver()),
+        }
+    }
+
     /// Returns a Helm release to an earlier revision.
     pub fn roll_back_release(&self, release: &Release) -> Proposal {
         let (name, revision) = (&release.name, release.revision);
-        let context = &self.model.context().name;
-        let command =
-            insight::Command::roll_back_release(context, &release.namespace, name, revision);
+        let command = insight::Command::roll_back_release(&self.helm_release(release), revision);
         Proposal {
             commands: vec![command.to_string()],
             is_dangerous: true,
@@ -724,8 +732,7 @@ impl<'a> Proposals<'a> {
     /// Removes a Helm release with its objects.
     pub fn uninstall_release(&self, release: &Release) -> Proposal {
         let name = &release.name;
-        let context = &self.model.context().name;
-        let command = insight::Command::uninstall_release(context, &release.namespace, name);
+        let command = insight::Command::uninstall_release(&self.helm_release(release));
         Proposal {
             commands: vec![command.to_string()],
             is_dangerous: true,

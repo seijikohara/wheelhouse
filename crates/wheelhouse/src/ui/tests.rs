@@ -1075,6 +1075,50 @@ fn a_release_returns_to_an_earlier_revision(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_releases_of_both_stores_are_in_the_list(cx: &mut TestAppContext) {
+    let open = |forbidden: Option<&'static str>, cx: &mut TestAppContext| {
+        let mut app = TestApp::new(cx);
+        if let Some(kind) = forbidden {
+            app.engine.staging.forbid(kind);
+        }
+        // An empty list selects all namespaces.
+        let id = app.context("staging").id();
+        app.cx.update(|cx| {
+            Settings::update(cx, |values| {
+                values.context(&id).namespaces = Some(Vec::new());
+            });
+        });
+        app.open("staging");
+        app.press("cmd-6");
+        let mut shown = Vec::new();
+        while app.has(("release", shown.len())) {
+            shown.push(app.shown_in(("release", shown.len())));
+        }
+        let hidden = app
+            .has("hidden-releases")
+            .then(|| app.shown_in("hidden-releases"));
+        (shown, hidden)
+    };
+    let (shown, hidden) = open(None, cx);
+    assert_eq!(
+        shown,
+        ["ledger", "rates", "edge-proxy", "orders-db", "search"]
+    );
+    assert_eq!(hidden, None);
+    // The releases of the other store stay visible.
+    let (shown, hidden) = open(Some("Secret"), cx);
+    assert_eq!(shown, ["rates"]);
+    let hidden = hidden.unwrap();
+    assert!(
+        hidden.starts_with("You cannot read the releases in Secrets. "),
+        "{hidden}"
+    );
+    let (shown, hidden) = open(Some("ConfigMap"), cx);
+    assert_eq!(shown, ["ledger", "edge-proxy", "orders-db", "search"]);
+    assert!(hidden.unwrap().contains("in ConfigMaps"));
+}
+
+#[gpui_kit::test]
 fn a_protected_cluster_keeps_its_releases(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("production");

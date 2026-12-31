@@ -187,7 +187,7 @@ A real cluster needs more time, because the network is slower.
 - **Changes without an undo:** You cannot undo a restart, a deletion, a new job, or a change of a Helm release.
 - **Problems:** The explanations cover common causes. Wheelhouse examines only the selected namespaces and the types that you can read.
 - **CPU and memory:** The cluster needs [metrics-server](https://github.com/kubernetes-sigs/metrics-server) for these values.
-- **Helm:** Wheelhouse shows only releases that Helm stores in Secrets, which is the default. A rollback and a removal need the program `helm`. Wheelhouse cannot install or upgrade a chart.
+- **Helm:** Wheelhouse does not show releases that Helm stores in an SQL database. A rollback and a removal need the program `helm`. Wheelhouse cannot install or upgrade a chart.
 - **Logs:** One log contains at most 100 containers, 50,000 lines, and 64 MiB of text.
 - **Shell:** Joined emoji and Arabic letters appear one by one.
 - **Untested situations:** The input of Japanese in a shell and the sleep of a Mac during a connection are untested.

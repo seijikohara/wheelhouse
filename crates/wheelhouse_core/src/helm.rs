@@ -4,7 +4,7 @@ use std::{collections::HashMap, fmt, io::Read as _};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::read::GzDecoder;
-use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use futures_util::{StreamExt as _, TryStreamExt as _, future::try_join, stream};
 use jiff::Timestamp;
 use serde_json::Value;
 
@@ -18,7 +18,7 @@ use crate::{
     watch::{Namespaces, Objects, Query, list},
 };
 
-/// The labels of the secrets with the releases.
+/// The labels of the objects with the releases.
 const RELEASES: &str = "owner=helm";
 const NAME_LABEL: &str = "name";
 const REVISION_LABEL: &str = "version";
@@ -32,11 +32,59 @@ const LONGEST_NAME: usize = 53;
 const LONGEST_NAMESPACE: usize = 63;
 /// The first bytes of a compressed release. Old versions of Helm did not compress.
 const GZIP: [u8; 3] = [0x1f, 0x8b, 0x08];
-/// The largest release after the decompression, in bytes. A secret has at most
+/// The largest release after the decompression, in bytes. An object has at most
 /// 1 MiB, but a damaged one could grow without a limit.
 const LARGEST_RELEASE: u64 = 64 << 20;
 const PROGRAM: &str = "helm";
 const HINT: &str = "Install it with `brew install helm`";
+
+/// The variable that tells Helm where the releases are.
+const DRIVER_VARIABLE: &str = "HELM_DRIVER";
+
+/// The type of the objects in which Helm stores a release.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReleaseStore {
+    /// The default of Helm.
+    #[default]
+    Secrets,
+    /// The user selected the driver `configmap`.
+    ConfigMaps,
+}
+
+impl ReleaseStore {
+    /// Returns the value of `HELM_DRIVER` for the store.
+    pub fn driver(self) -> &'static str {
+        match self {
+            Self::Secrets => "secret",
+            Self::ConfigMaps => "configmap",
+        }
+    }
+
+    fn resource(self) -> ResourceType {
+        match self {
+            Self::Secrets => ResourceType::secrets(),
+            Self::ConfigMaps => ResourceType::config_maps(),
+        }
+    }
+
+    /// Returns the store that contains an object.
+    fn of(object: &Object) -> Self {
+        if object.kind() == "ConfigMap" {
+            Self::ConfigMaps
+        } else {
+            Self::Secrets
+        }
+    }
+}
+
+/// The releases of some namespaces.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Releases {
+    /// The newest revision of each release, in the order of the names.
+    pub releases: Vec<Release>,
+    /// The store that the user cannot read, with the reason. Releases can be missing.
+    pub hidden: Option<(ReleaseStore, Error)>,
+}
 
 /// A revision of a release.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,12 +107,14 @@ pub struct Release {
     pub description: String,
     /// The time of the last change.
     pub updated_at: Option<Timestamp>,
-    /// The identifier of the secret with the revision. Another release with the same
+    /// The type of the object with the revision.
+    pub store: ReleaseStore,
+    /// The identifier of the object with the revision. Another release with the same
     /// name has another one.
     pub uid: String,
     /// The reason why the crate does not read or change the release. Everybody who can
-    /// write secrets can write a wrong name into a release. The state of such a release
-    /// is `unreadable`.
+    /// write these objects can write a wrong name into a release. The state of such a
+    /// release is `unreadable`.
     pub problem: Option<String>,
 }
 
@@ -93,41 +143,68 @@ impl fmt::Debug for ReleaseContent {
     }
 }
 
-/// Reads the newest revision of all releases, in the order of their names.
+/// Reads the newest revision of all releases. Fails if both stores are not readable, or
+/// if one of them has another problem than a missing permission.
 pub(crate) async fn releases(
     connection: &Connection,
     namespaces: &Namespaces,
+) -> Result<Releases, Error> {
+    let read = |store| async move {
+        match releases_in(connection, namespaces, store).await {
+            Err(error @ Error::Forbidden(_)) => Ok(Err((store, error))),
+            result => result.map(Ok),
+        }
+    };
+    let (secrets, config_maps) =
+        try_join(read(ReleaseStore::Secrets), read(ReleaseStore::ConfigMaps)).await?;
+    let (mut releases, hidden) = match (secrets, config_maps) {
+        (Err((_, error)), Err(_)) => return Err(error),
+        (Err(hidden), Ok(releases)) | (Ok(releases), Err(hidden)) => (releases, Some(hidden)),
+        (Ok(secrets), Ok(config_maps)) => ([secrets, config_maps].concat(), None),
+    };
+    let key = |release: &Release| {
+        let (name, namespace) = (release.name.clone(), release.namespace.clone());
+        (name, namespace, release.store)
+    };
+    releases.sort_by_key(key);
+    Ok(Releases { releases, hidden })
+}
+
+async fn releases_in(
+    connection: &Connection,
+    namespaces: &Namespaces,
+    store: ReleaseStore,
 ) -> Result<Vec<Release>, Error> {
-    let resource = ResourceType::secrets();
+    let resource = store.resource();
     let query = Query {
         namespaces: namespaces.clone(),
         ..Query::default()
     };
     // A release can have several large revisions, but the labels are small.
     let format = Objects::metadata_of(&resource);
-    let secrets = list(connection, &format, &resource, &query.with_labels(RELEASES)).await?;
+    let objects = list(connection, &format, &resource, &query.with_labels(RELEASES)).await?;
     let mut newest: HashMap<(String, String), (u32, String)> = HashMap::new();
-    for secret in &secrets {
-        let labels = secret.labels();
+    for object in &objects {
+        let labels = object.labels();
         let (Some(name), Some(revision)) = (labels.get(NAME_LABEL), labels.get(REVISION_LABEL))
         else {
             continue;
         };
-        let namespace = secret.namespace().unwrap_or_default().to_owned();
+        let namespace = object.namespace().unwrap_or_default().to_owned();
         let revision = (
             revision.parse().unwrap_or_default(),
-            secret.name().to_owned(),
+            object.name().to_owned(),
         );
         let entry = newest.entry((namespace, (*name).to_owned())).or_default();
         if revision > *entry {
             *entry = revision;
         }
     }
-    let mut releases: Vec<Release> = stream::iter(newest)
-        .map(|((namespace, _), (_, secret))| async move {
-            let secret = ObjectRef::new(ResourceType::secrets(), Some(&namespace), &secret);
-            match connection.object(&secret).await {
-                Ok(secret) => Ok(Some(read(&secret))),
+    stream::iter(newest)
+        .map(|((namespace, _), (_, name))| async move {
+            let place = ObjectRef::new(store.resource(), Some(&namespace), &name);
+            match connection.object(&place).await {
+                Ok(object) => Ok(Some(read(&object))),
                 // Somebody deleted the release after the list.
                 Err(Error::NotFound(_)) => Ok(None),
                 Err(error) => Err(error),
@@ -136,22 +213,19 @@ pub(crate) async fn releases(
         .buffer_unordered(PARALLEL_READS)
         .try_filter_map(async |release| Ok(release))
         .try_collect()
-        .await?;
-    releases.sort_by(|a, b| (&a.name, &a.namespace).cmp(&(&b.name, &b.namespace)));
-    Ok(releases)
+        .await
 }
 
 /// Reads all revisions of a release. The newest one is first.
 pub(crate) async fn history(
     connection: &Connection,
-    namespace: &str,
-    name: &str,
+    release: &Release,
 ) -> Result<Vec<Release>, Error> {
-    let resource = ResourceType::secrets();
-    let labels = format!("{RELEASES},{NAME_LABEL}={name}");
-    let query = Query::namespace(namespace).with_labels(labels);
-    let secrets = list(connection, &Objects::of(&resource), &resource, &query).await?;
-    let mut releases: Vec<Release> = secrets.iter().map(read).collect();
+    let resource = release.store.resource();
+    let labels = format!("{RELEASES},{NAME_LABEL}={}", release.name);
+    let query = Query::namespace(&*release.namespace).with_labels(labels);
+    let objects = list(connection, &Objects::of(&resource), &resource, &query).await?;
+    let mut releases: Vec<Release> = objects.iter().map(read).collect();
     releases.sort_by_key(|release| std::cmp::Reverse(release.revision));
     Ok(releases)
 }
@@ -161,9 +235,9 @@ pub(crate) async fn content(
     connection: &Connection,
     release: &Release,
 ) -> Result<ReleaseContent, Error> {
-    let secret = connection.object(&place(release)).await?;
-    let content = decode(&secret)?;
-    let release = read(&secret);
+    let object = connection.object(&place(release)).await?;
+    let content = decode(&object)?;
+    let release = read(&object);
     if let Some(problem) = release.problem {
         return Err(Error::NotPossible(problem));
     }
@@ -181,15 +255,15 @@ pub(crate) async fn content(
     })
 }
 
-/// Returns the name that Helm gives to the secret of a revision.
-fn secret_name(name: &str, revision: u32) -> String {
+/// Returns the name that Helm gives to the object of a revision.
+fn object_name(name: &str, revision: u32) -> String {
     format!("sh.helm.release.v1.{name}.v{revision}")
 }
 
-/// Returns the secret of a revision.
+/// Returns the object of a revision.
 fn place(release: &Release) -> ObjectRef {
-    let name = secret_name(&release.name, release.revision);
-    ObjectRef::new(ResourceType::secrets(), Some(&release.namespace), &name)
+    let name = object_name(&release.name, release.revision);
+    ObjectRef::new(release.store.resource(), Some(&release.namespace), &name)
 }
 
 /// Fails if a release is not the one that the user saw, or if its content names
@@ -199,20 +273,20 @@ async fn check(connection: &Connection, release: &Release) -> Result<(), Error> 
         return Err(Error::NotPossible(problem.clone()));
     }
     let (name, revision) = (&release.name, release.revision);
-    let secret = match connection.object(&place(release)).await {
+    let object = match connection.object(&place(release)).await {
         Err(Error::NotFound(_)) => {
             return Err(Error::Outdated(format!(
                 "The revision {revision} of the release {name:?} disappeared after your review"
             )));
         }
-        secret => secret?,
+        object => object?,
     };
-    if secret.uid() != release.uid {
+    if object.uid() != release.uid {
         return Err(Error::Outdated(format!(
             "Another release has the name {name:?} now"
         )));
     }
-    read(&secret)
+    read(&object)
         .problem
         .map_or(Ok(()), |problem| Err(Error::NotPossible(problem)))
 }
@@ -230,23 +304,23 @@ fn is_dns_name(name: &str, longest: usize) -> bool {
     name.len() <= longest && name.split('.').all(is_label)
 }
 
-/// Reads the release in a secret. The metadata of the secret must match the content,
+/// Reads the release in an object. The metadata of the object must match the content,
 /// because `helm` finds a release by its metadata.
-fn read(secret: &Object) -> Release {
-    let labels = secret.labels();
+fn read(object: &Object) -> Release {
+    let labels = object.labels();
     let name = labels.get(NAME_LABEL).copied().unwrap_or_default();
     let revision = labels
         .get(REVISION_LABEL)
         .and_then(|text| text.parse().ok());
     let revision = revision.unwrap_or_default();
-    let namespace = secret.namespace().unwrap_or_default();
-    let problem = match decode(secret) {
+    let namespace = object.namespace().unwrap_or_default();
+    let problem = match decode(object) {
         Err(error) => error.to_string(),
         Ok(content) => {
-            let release = read_release(&content, secret.uid());
+            let release = read_release(&content, object);
             let is_same = (&*release.name, &*release.namespace) == (name, namespace)
                 && release.revision == revision
-                && secret.name() == secret_name(name, revision);
+                && object.name() == object_name(name, revision);
             if is_same
                 && is_dns_name(name, LONGEST_NAME)
                 && is_dns_name(namespace, LONGEST_NAMESPACE)
@@ -254,9 +328,10 @@ fn read(secret: &Object) -> Release {
                 return release;
             }
             format!(
-                "The secret {:?} contains another release than its labels name. Find out who \
+                "The {} {:?} contains another release than its labels name. Find out who \
                  created it",
-                secret.name()
+                object.kind(),
+                object.name()
             )
         }
     };
@@ -267,14 +342,14 @@ fn read(secret: &Object) -> Release {
         status: UNREADABLE.to_owned(),
         description: problem.clone(),
         problem: Some(problem),
-        ..read_release(&Value::Null, secret.uid())
+        ..read_release(&Value::Null, object)
     }
 }
 
-/// Decodes the release in a secret.
-fn decode(secret: &Object) -> Result<Value, Error> {
-    let error = || Error::UnknownResponse(format!("the Helm release in {:?}", secret.name()));
-    let values = secret.values();
+/// Decodes the release in an object.
+fn decode(object: &Object) -> Result<Value, Error> {
+    let error = || Error::UnknownResponse(format!("the Helm release in {:?}", object.name()));
+    let values = object.values();
     let encoded = values.get("release").ok_or_else(error)?;
     let mut content = STANDARD.decode(encoded.as_bytes()).map_err(|_| error())?;
     if content.starts_with(&GZIP) {
@@ -289,7 +364,7 @@ fn decode(secret: &Object) -> Result<Value, Error> {
     serde_json::from_slice(&content).map_err(|_| error())
 }
 
-fn read_release(content: &Value, uid: &str) -> Release {
+fn read_release(content: &Value, object: &Object) -> Release {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let (info, chart) = (&content["info"], &content["chart"]["metadata"]);
     Release {
@@ -305,7 +380,8 @@ fn read_release(content: &Value, uid: &str) -> Release {
         app_version: chart["appVersion"].as_str().map(str::to_owned),
         description: text(&info["description"]),
         updated_at: read_time(&info["last_deployed"]),
-        uid: uid.to_owned(),
+        store: ReleaseStore::of(object),
+        uid: object.uid().to_owned(),
         problem: None,
     }
 }
@@ -346,7 +422,11 @@ impl Command<'_> {
             release.name.clone(),
         ];
         arguments.extend(revision);
-        let variables = [("KUBECONFIG", context.source.variable()?)];
+        let variables = [
+            ("KUBECONFIG", context.source.variable()?),
+            // The login shell of the user can select another driver.
+            (DRIVER_VARIABLE, release.store.driver().into()),
+        ];
         record_change();
         let finished = process::run(environment, PROGRAM, HINT, &arguments, variables).await?;
         if finished.status.success() {
@@ -385,6 +465,24 @@ mod tests {
             "data": {"release": release},
         }))
         .unwrap()
+    }
+
+    fn config_map(release: &[u8]) -> Value {
+        json!({
+            "apiVersion": "v1", "kind": "ConfigMap",
+            "metadata": {
+                "name": "sh.helm.release.v1.demo.v2", "namespace": "shop", "uid": "2",
+                "labels": {"name": "demo", "version": "2", "owner": "helm"},
+            },
+            "data": {"release": STANDARD.encode(release)},
+        })
+    }
+
+    /// Creates a program with the name of Helm that runs a script.
+    fn write_program(server: &FakeServer, script: &str) {
+        let program = server.folder.path().join(PROGRAM);
+        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn release(name: &str, namespace: &str, revision: u32) -> Value {
@@ -449,9 +547,7 @@ mod tests {
                 answer.json(200, secret(content.as_bytes()).json());
             }
         });
-        let program = server.folder.path().join(PROGRAM);
-        fs::write(&program, "#!/bin/sh\necho \"$@\" >&2\nexit 1\n").unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&server, "echo \"$@\" >&2\nexit 1");
         let cluster = server.connect();
         let control = Control::default();
         let demo = read(&secret(content.lock().unwrap().to_string().as_bytes()));
@@ -497,6 +593,91 @@ mod tests {
         let forged = read(&secret(content.lock().unwrap().to_string().as_bytes()));
         let error = cluster.roll_back_release(&forged, &control);
         assert!(matches!(error, Err(Error::NotPossible(_))), "{error:?}");
+    }
+
+    /// Starts a server with the same release in both stores. The user cannot read the
+    /// types in `forbidden`.
+    fn server(forbidden: &'static [&'static str]) -> FakeServer {
+        FakeServer::start(move |request, answer| {
+            let release = release("demo", "shop", 2).to_string();
+            let (kind, object) = if request.path.contains("/configmaps") {
+                ("configmaps", config_map(release.as_bytes()))
+            } else {
+                ("secrets", secret(release.as_bytes()).json().clone())
+            };
+            if forbidden.contains(&kind) {
+                let status = json!({
+                    "kind": "Status", "apiVersion": "v1", "status": "Failure", "code": 403,
+                    "reason": "Forbidden", "message": format!("{kind} is forbidden"),
+                });
+                answer.json(403, &status);
+            } else if request.path.ends_with(kind) {
+                let list = json!({
+                    "kind": "List", "apiVersion": "v1", "metadata": {}, "items": [object],
+                });
+                answer.json(200, &list);
+            } else {
+                answer.json(200, &object);
+            }
+        })
+    }
+
+    #[test]
+    fn a_change_uses_the_store_of_the_release() {
+        let server = server(&[]);
+        write_program(&server, "echo \"$HELM_DRIVER\" >&2\nexit 1");
+        let (cluster, control) = (server.connect(), Control::default());
+        let found = cluster.releases(&Namespaces::All, &control).unwrap();
+        assert_eq!(found.hidden, None);
+        let stores = found.releases.iter().map(|release| release.store);
+        assert_eq!(
+            stores.collect::<Vec<_>>(),
+            [ReleaseStore::Secrets, ReleaseStore::ConfigMaps]
+        );
+        for (release, driver) in found.releases.iter().zip(["secret", "configmap"]) {
+            assert_eq!(release.problem, None);
+            let history = cluster.release_history(release, &control).unwrap();
+            assert_eq!(history, std::slice::from_ref(release));
+            let content = cluster.release_content(release, &control).unwrap();
+            assert_eq!(content.release, *release);
+            for result in [
+                cluster.roll_back_release(release, &control),
+                cluster.uninstall_release(release, &control),
+            ] {
+                let Err(Error::Command { message, .. }) = result else {
+                    panic!("{result:?}");
+                };
+                assert_eq!(message.as_str(), driver);
+            }
+        }
+    }
+
+    #[test]
+    fn one_readable_store_is_enough() {
+        let control = Control::default();
+        for (forbidden, readable, hidden) in [
+            (
+                &["secrets"],
+                ReleaseStore::ConfigMaps,
+                ReleaseStore::Secrets,
+            ),
+            (
+                &["configmaps"],
+                ReleaseStore::Secrets,
+                ReleaseStore::ConfigMaps,
+            ),
+        ] {
+            let cluster = server(forbidden).connect();
+            let found = cluster.releases(&Namespaces::All, &control).unwrap();
+            assert_eq!(found.releases.len(), 1);
+            assert_eq!(found.releases[0].store, readable);
+            let (store, error) = found.hidden.unwrap();
+            assert_eq!(store, hidden);
+            assert!(matches!(error, Error::Forbidden(_)), "{error:?}");
+        }
+        let cluster = server(&["secrets", "configmaps"]).connect();
+        let error = cluster.releases(&Namespaces::All, &control);
+        assert!(matches!(error, Err(Error::Forbidden(_))), "{error:?}");
     }
 
     #[test]

@@ -28,7 +28,7 @@ use crate::{
     model::{
         ClusterModel, Loaded,
         proposal::{Proposal, Proposals},
-        release::{documents, health, manifest, state},
+        release::{documents, health, manifest, state, store_name},
     },
     theme::{BODY, CAPTION, TITLE, health_color, lamp},
     ui::{
@@ -369,6 +369,7 @@ impl ReleaseDetails {
         }
         rows.push(("Revision", release.revision.to_string().into()));
         rows.extend(updated.map(|text| ("Updated", text.into())));
+        rows.push(("Stored in", store_name(release.store).into()));
         if !release.description.is_empty() {
             rows.push(("Last change", release.description.clone().into()));
         }

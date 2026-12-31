@@ -15,7 +15,7 @@ use crate::{
     drain::{self, DrainOptions, DrainPlan, DrainProgress},
     engine::Engine,
     forward::{ForwardStatus, forward},
-    helm::{self, Release, ReleaseContent},
+    helm::{self, Release, ReleaseContent, Releases},
     logs::{LogQuery, LogUpdate, read_logs},
     object::Object,
     relations::{self, Event, Relatives},
@@ -430,17 +430,14 @@ impl Cluster {
         self.run(control, usage::measure_pods(self.connection(), query))
     }
 
-    /// Reads the newest revision of all Helm releases. The user needs a permission to
-    /// read secrets. [`Release::problem`] marks the releases that the crate cannot use.
+    /// Reads the newest revision of all Helm releases in Secrets and in ConfigMaps.
+    /// [`Release::problem`] marks the releases that the crate cannot use.
     ///
     /// # Errors
     ///
-    /// Returns an error if the API server rejects the request.
-    pub fn releases(
-        &self,
-        namespaces: &Namespaces,
-        control: &Control,
-    ) -> Result<Vec<Release>, Error> {
+    /// Returns an error if the API server rejects the requests. A missing permission for
+    /// one of the two types is not an error.
+    pub fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Releases, Error> {
         self.run(control, helm::releases(self.connection(), namespaces))
     }
 
@@ -454,7 +451,7 @@ impl Cluster {
         release: &Release,
         control: &Control,
     ) -> Result<Vec<Release>, Error> {
-        let history = helm::history(self.connection(), &release.namespace, &release.name);
+        let history = helm::history(self.connection(), release);
         self.run(control, history)
     }
 

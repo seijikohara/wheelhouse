@@ -14,8 +14,8 @@ use wheelhouse_core::{
     Action, Amounts, Change, Changed, Check, ClusterVersion, Control, DebugOptions, DrainOptions,
     DrainPlan, DrainPod, DrainProgress, Error, Event, ForwardStatus, LogQuery, LogUpdate,
     Measurement, Namespaces, Object, ObjectKey, ObjectRef, PermissionRule, Permissions, Query,
-    Release, ReleaseContent, Resource, ResourceType, ReviewedChange, Revision, Row, Section,
-    ShellEvent, ShellOptions, Update, WatchState, WindowSize,
+    Release, ReleaseContent, ReleaseStore, Releases, Resource, ResourceType, ReviewedChange,
+    Revision, Row, Section, ShellEvent, ShellOptions, Update, WatchState, WindowSize,
 };
 
 use super::{changes, lock, logs, tables};
@@ -865,9 +865,21 @@ impl Api for InventedCluster {
             .collect())
     }
 
-    fn releases(&self, namespaces: &Namespaces, _: &Control) -> Result<Vec<Release>, Error> {
-        lock(&self.state).check(&ResourceType::namespaced("", "v1", "Secret", "secrets"))?;
-        Ok(self.check_releases(super::helm::releases(namespaces)))
+    fn releases(&self, namespaces: &Namespaces, _: &Control) -> Result<Releases, Error> {
+        let check = |kind, plural| {
+            lock(&self.state).check(&ResourceType::namespaced("", "v1", kind, plural))
+        };
+        let mut releases = self.check_releases(super::helm::releases(namespaces));
+        let hidden = match (check("Secret", "secrets"), check("ConfigMap", "configmaps")) {
+            (Ok(()), Ok(())) => None,
+            (Err(error), Ok(())) => Some((ReleaseStore::Secrets, error)),
+            (Ok(()), Err(error)) => Some((ReleaseStore::ConfigMaps, error)),
+            (Err(error), Err(_)) => return Err(error),
+        };
+        if let Some((store, _)) = &hidden {
+            releases.retain(|release| release.store != *store);
+        }
+        Ok(Releases { releases, hidden })
     }
 
     fn release_history(&self, release: &Release, _: &Control) -> Result<Vec<Release>, Error> {

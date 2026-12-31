@@ -319,6 +319,11 @@ const OTHER: &[(&str, Act)] = &[
         scene.open("staging")?;
         scene.press("cmd-6 down down down")
     }),
+    ("other-releases-hidden", |scene| {
+        scene.engine.staging.forbid("ConfigMap");
+        scene.open("staging")?;
+        scene.press("cmd-6 down")
+    }),
     ("other-manifest", |scene| {
         scene.open("staging")?;
         scene.press("cmd-6 down")?;

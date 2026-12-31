@@ -11,8 +11,8 @@ use wheelhouse_core::{
     Action, Change, Changed, Cluster, ClusterVersion, Context, Control, DebugOptions, DrainOptions,
     DrainPlan, DrainProgress, Error, Event, ForwardStatus, KubeconfigSource, LogQuery, LogUpdate,
     Measurement, Namespaces, Object, ObjectRef, Permissions, Query, Release, ReleaseContent,
-    Resource, ResourceType, ReviewedChange, Revision, Row, Shell, ShellEnvironment, ShellEvent,
-    ShellOptions, Update, WindowSize,
+    Releases, Resource, ResourceType, ReviewedChange, Revision, Row, Shell, ShellEnvironment,
+    ShellEvent, ShellOptions, Update, WindowSize,
 };
 
 /// A stream that ends its work on drop.
@@ -114,7 +114,7 @@ pub trait Api: Send + Sync + 'static {
     ) -> Result<bool, Error>;
     fn measure_nodes(&self, control: &Control) -> Result<Vec<Measurement>, Error>;
     fn measure_pods(&self, query: &Query, control: &Control) -> Result<Vec<Measurement>, Error>;
-    fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Vec<Release>, Error>;
+    fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Releases, Error>;
     fn release_history(&self, release: &Release, control: &Control) -> Result<Vec<Release>, Error>;
     fn release_content(
         &self,
@@ -313,7 +313,7 @@ impl Api for Cluster {
         self.measure_pods(query, control)
     }
 
-    fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Vec<Release>, Error> {
+    fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Releases, Error> {
         self.releases(namespaces, control)
     }
 

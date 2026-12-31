@@ -187,7 +187,22 @@ pub enum Propagation {
 /// The text form is ready for a shell. The shell reads each argument unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
+    /// The variables of the environment before the program, such as `HELM_DRIVER=configmap`.
+    variables: Vec<String>,
     arguments: Vec<String>,
+}
+
+/// The release of a `helm` command.
+#[derive(Clone, Copy, Debug)]
+pub struct HelmRelease<'a> {
+    /// The context of the kubeconfig file.
+    pub context: &'a str,
+    /// The namespace of the release.
+    pub namespace: &'a str,
+    /// The name of the release.
+    pub name: &'a str,
+    /// The value of `HELM_DRIVER`. `None` means the default of Helm.
+    pub driver: Option<&'a str>,
 }
 
 impl Operation {
@@ -202,7 +217,10 @@ impl Operation {
             arguments.push(format!("--namespace={namespace}"));
         }
         arguments.extend(self.arguments());
-        Command { arguments }
+        Command {
+            variables: Vec::new(),
+            arguments,
+        }
     }
 
     fn object(&self) -> Option<&ObjectRef> {
@@ -423,27 +441,25 @@ fn filename(file: &Option<String>) -> String {
 
 impl Command {
     /// Returns the `helm` command that returns a release to an earlier revision.
-    pub fn roll_back_release(context: &str, namespace: &str, release: &str, revision: u32) -> Self {
-        Self::helm(
-            context,
-            namespace,
-            &["rollback", release, &revision.to_string()],
-        )
+    pub fn roll_back_release(release: &HelmRelease<'_>, revision: u32) -> Self {
+        Self::helm(release, &["rollback", release.name, &revision.to_string()])
     }
 
     /// Returns the `helm` command that deletes a release with its objects.
-    pub fn uninstall_release(context: &str, namespace: &str, release: &str) -> Self {
-        Self::helm(context, namespace, &["uninstall", release])
+    pub fn uninstall_release(release: &HelmRelease<'_>) -> Self {
+        Self::helm(release, &["uninstall", release.name])
     }
 
-    fn helm(context: &str, namespace: &str, words: &[&str]) -> Self {
+    fn helm(release: &HelmRelease<'_>, words: &[&str]) -> Self {
         let mut arguments = Arguments::default();
         arguments
             .words(&["helm"])
-            .add(format!("--kube-context={context}"))
-            .add(format!("--namespace={namespace}"))
+            .add(format!("--kube-context={}", release.context))
+            .add(format!("--namespace={}", release.namespace))
             .words(words);
+        let driver = release.driver.map(|driver| format!("HELM_DRIVER={driver}"));
         Self {
+            variables: driver.into_iter().collect(),
             arguments: arguments.0,
         }
     }
@@ -456,7 +472,8 @@ impl Command {
 
 impl fmt::Display for Command {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, argument) in self.arguments.iter().enumerate() {
+        let words = self.variables.iter().chain(&self.arguments);
+        for (index, argument) in words.enumerate() {
             if index > 0 {
                 formatter.write_str(" ")?;
             }
@@ -696,13 +713,26 @@ mod tests {
 
     #[test]
     fn a_helm_command_has_the_same_quotation_marks() {
+        let release = HelmRelease {
+            context: "prod",
+            namespace: "shop",
+            name: "search",
+            driver: None,
+        };
         assert_eq!(
-            Command::roll_back_release("prod", "shop", "search", 3).to_string(),
+            Command::roll_back_release(&release, 3).to_string(),
             "helm --kube-context=prod --namespace=shop rollback search 3"
         );
+        let release = HelmRelease {
+            context: "my context",
+            name: "a;id",
+            driver: Some("configmap"),
+            ..release
+        };
         assert_eq!(
-            Command::uninstall_release("my context", "shop", "a;id").to_string(),
-            "helm '--kube-context=my context' --namespace=shop uninstall 'a;id'"
+            Command::uninstall_release(&release).to_string(),
+            "HELM_DRIVER=configmap helm '--kube-context=my context' --namespace=shop \
+             uninstall 'a;id'"
         );
     }
 
@@ -715,6 +745,7 @@ mod tests {
         .map(str::to_owned)
         .into();
         let command = Command {
+            variables: Vec::new(),
             arguments: program.clone(),
         };
         for shell in ["/bin/sh", "/bin/bash", "/bin/zsh"] {

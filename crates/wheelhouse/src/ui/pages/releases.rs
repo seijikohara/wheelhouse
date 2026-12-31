@@ -18,7 +18,7 @@ use gpui_kit::{
     px, rems,
 };
 use jiff::Timestamp;
-use wheelhouse_core::{Control, Error, Namespaces, Release};
+use wheelhouse_core::{Control, Error, Namespaces, Release, ReleaseStore, Releases};
 
 use self::details::{ReleaseDetails, ReleaseEvent};
 use crate::{
@@ -27,10 +27,10 @@ use crate::{
     format,
     model::{
         ClusterModel, Loaded,
-        release::{health, state},
+        release::{health, state, store_name},
     },
-    theme::{BODY, CAPTION, TITLE},
-    ui::elements::{Placeholder, caption, plain, reading, scroll_area, state_shape},
+    theme::{BODY, CAPTION, TITLE, lamp},
+    ui::elements::{Placeholder, banner, caption, plain, reading, scroll_area, state_shape},
 };
 
 const ROW_HEIGHT: f32 = 30.;
@@ -49,9 +49,8 @@ const UPDATED: f32 = 5.;
 
 pub struct ReleasesPage {
     model: Entity<ClusterModel>,
-    releases: Loaded<Vec<Release>>,
-    /// The namespace and the name of the selected release.
-    selected: Option<(String, String)>,
+    releases: Loaded<Releases>,
+    selected: Option<Key>,
     details: Option<(Entity<ReleaseDetails>, Subscription)>,
     focus: FocusHandle,
     scroll: ScrollHandle,
@@ -64,8 +63,18 @@ impl Focusable for ReleasesPage {
     }
 }
 
-fn key(release: &Release) -> (String, String) {
-    (release.namespace.clone(), release.name.clone())
+/// The namespace, the name, and the store. Both stores can contain the same name.
+type Key = (String, String, ReleaseStore);
+
+fn key(release: &Release) -> Key {
+    let (namespace, name) = (release.namespace.clone(), release.name.clone());
+    (namespace, name, release.store)
+}
+
+/// Explains why the releases of a store are not in the list.
+fn hidden_text(store: ReleaseStore, error: &Error) -> String {
+    let store = store_name(store);
+    format!("You cannot read the releases in {store}. {}", plain(error))
 }
 
 fn cell(width: f32) -> Div {
@@ -106,7 +115,7 @@ impl ReleasesPage {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.releases = match result {
                     Ok(mut releases) => {
-                        releases.sort_by_key(key);
+                        releases.releases.sort_by_key(key);
                         Loaded::Ready(releases)
                     }
                     Err(error) => Loaded::Failed(error),
@@ -121,7 +130,7 @@ impl ReleasesPage {
 
     fn items(&self) -> &[Release] {
         match &self.releases {
-            Loaded::Ready(releases) => releases,
+            Loaded::Ready(releases) => &releases.releases,
             _ => &[],
         }
     }
@@ -307,7 +316,10 @@ impl ReleasesPage {
                     _ => "Cannot read the Helm releases",
                 };
                 Placeholder::new(IconName::Ban, title)
-                    .explanation(format!("Helm stores them in Secrets. {}", plain(error)))
+                    .explanation(format!(
+                        "Helm stores them in Secrets or in ConfigMaps. {}",
+                        plain(error)
+                    ))
                     .action(
                         Button::new("retry-releases")
                             .outline()
@@ -321,21 +333,37 @@ impl ReleasesPage {
                     .render(cx)
                     .into_any_element()
             }
-            Loaded::Ready(releases) if releases.is_empty() => {
+            Loaded::Ready(Releases { releases, hidden }) if releases.is_empty() => {
                 let place = self.model.read(cx).namespace_phrase();
-                Placeholder::new(IconName::Package, format!("No Helm releases in {place}"))
-                    .render(cx)
-                    .into_any_element()
+                let mut empty =
+                    Placeholder::new(IconName::Package, format!("No Helm releases in {place}"));
+                if let Some((store, error)) = hidden {
+                    empty = empty.explanation(hidden_text(*store, error));
+                }
+                empty.render(cx).into_any_element()
             }
-            Loaded::Ready(releases) => {
+            Loaded::Ready(Releases { releases, hidden }) => {
                 let now = Timestamp::now();
                 let rows: Vec<_> = releases
                     .iter()
                     .enumerate()
                     .map(|(index, release)| self.render_row(index, release, now, cx))
                     .collect();
+                let hidden = hidden.as_ref().map(|(store, error)| {
+                    let text = hidden_text(*store, error);
+                    div()
+                        .id("hidden-releases")
+                        .test_support()
+                        .role(Role::Note)
+                        .aria_label(text.clone())
+                        .flex_none()
+                        .px_4()
+                        .pb_2()
+                        .child(banner(IconName::TriangleAlert, lamp(cx), text, cx))
+                });
                 v_flex()
                     .size_full()
+                    .children(hidden)
                     .child(self.render_columns(cx))
                     .child(div().flex_1().min_h_0().child(scroll_area(
                         "releases-list",

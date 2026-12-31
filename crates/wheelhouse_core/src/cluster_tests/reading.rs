@@ -3,6 +3,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     Action, Amounts, Change, Content, Error, Namespaces, NodeUsage, Object, PodUsage, Query,
+    ReleaseStore, Releases,
     testing::{log_messages, write_context},
 };
 
@@ -163,16 +164,11 @@ fn compares_the_usage_with_the_settings() {
     assert!(usage.used.is_some());
 }
 
-#[test]
-#[ignore = "needs a disposable cluster"]
-fn reads_and_changes_helm_releases() {
-    let test = TestCluster::new("helm");
+/// Creates a chart with one config map, and returns its folder.
+fn write_chart(test: &TestCluster) -> String {
     let chart = test.folder.path().join("chart");
     fs::create_dir_all(chart.join("templates")).unwrap();
-    let write = |name: &str, text: &str| {
-        let mut file = fs::File::create(chart.join(name)).unwrap();
-        file.write_all(text.as_bytes()).unwrap();
-    };
+    let write = |name: &str, text: &str| fs::write(chart.join(name), text).unwrap();
     write(
         "Chart.yaml",
         "apiVersion: v2\nname: shop\nversion: 1.2.3\nappVersion: '4.5'\n",
@@ -184,18 +180,56 @@ fn reads_and_changes_helm_releases() {
         "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\n\
          data: {replicas: \"{{ .Values.replicas }}\"}\n",
     );
-    let helm = |arguments: &[&str]| {
-        let output = Command::new(test.tools.join("helm"))
-            .args(arguments)
-            .args(["--namespace", &test.namespace, "--kubeconfig"])
-            .arg(&test.context.source.paths()[0])
-            .env("HOME", test.folder.path())
-            .env_remove("KUBECONFIG")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    let chart_path = chart.to_str().unwrap();
+    chart.to_str().unwrap().to_owned()
+}
+
+/// Runs `helm` as a user does in a terminal.
+fn run_helm(test: &TestCluster, store: ReleaseStore, arguments: &[&str]) {
+    let output = Command::new(test.tools.join("helm"))
+        .args(arguments)
+        .args(["--namespace", &test.namespace, "--kubeconfig"])
+        .arg(&test.context.source.paths()[0])
+        .env("HOME", test.folder.path())
+        .env("HELM_DRIVER", store.driver())
+        .env_remove("KUBECONFIG")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn changes_a_release_in_config_maps() {
+    let test = TestCluster::new("helm-config-maps");
+    let chart = write_chart(&test);
+    let helm = |arguments: &[&str]| run_helm(&test, ReleaseStore::ConfigMaps, arguments);
+    helm(&["install", "demo", &chart, "--set", "replicas=2"]);
+    helm(&["upgrade", "demo", &chart, "--set", "replicas=3"]);
+
+    let (cluster, control) = (test.connect(), Control::default());
+    let namespaces = Namespaces::Some(vec![test.namespace.clone()]);
+    let releases = || cluster.releases(&namespaces, &control).unwrap().releases;
+    let release = &releases()[0];
+    assert_eq!(release.store, ReleaseStore::ConfigMaps);
+    assert_eq!((release.revision, &*release.status), (2, "deployed"));
+    let history = cluster.release_history(release, &control).unwrap();
+    let content = cluster.release_content(&history[1], &control).unwrap();
+    assert_eq!(content.values, "replicas: 2\n");
+    cluster.roll_back_release(&history[1], &control).unwrap();
+    let settings = test.get("configmap/settings");
+    assert_eq!(settings["data"]["replicas"], "2");
+    cluster.uninstall_release(&releases()[0], &control).unwrap();
+    assert_eq!(releases(), []);
+    assert!(test.try_kubectl(&["get", "configmap", "settings"]).is_err());
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn reads_and_changes_helm_releases() {
+    let test = TestCluster::new("helm");
+    let chart = write_chart(&test);
+    let helm = |arguments: &[&str]| run_helm(&test, ReleaseStore::Secrets, arguments);
+    let chart_path = &*chart;
     helm(&["install", "demo", chart_path, "--set", "replicas=2"]);
     helm(&[
         "upgrade",
@@ -218,7 +252,7 @@ fn reads_and_changes_helm_releases() {
     let cluster = test.connect();
     let control = Control::default();
     let namespaces = Namespaces::Some(vec![test.namespace.clone()]);
-    let releases = cluster.releases(&namespaces, &control).unwrap();
+    let releases = cluster.releases(&namespaces, &control).unwrap().releases;
     assert_eq!(releases.len(), 1);
     let release = &releases[0];
     assert_eq!((release.revision, &*release.status), (2, "deployed"));
@@ -257,7 +291,7 @@ fn reads_and_changes_helm_releases() {
     assert!(matches!(&error, Error::Outdated(_)), "{error}");
 
     // Somebody installs the release again after the review.
-    let old = &cluster.releases(&namespaces, &control).unwrap()[0];
+    let old = &cluster.releases(&namespaces, &control).unwrap().releases[0];
     helm(&["uninstall", "demo"]);
     for replicas in ["replicas=5", "replicas=6", "replicas=7"] {
         helm(&[
@@ -286,7 +320,7 @@ fn reads_and_changes_helm_releases() {
          data: {{release: {}}}\n",
         secret["data"]["release"].as_str().unwrap()
     ));
-    let releases = cluster.releases(&namespaces, &control).unwrap();
+    let releases = cluster.releases(&namespaces, &control).unwrap().releases;
     let states = releases
         .iter()
         .map(|release| (&*release.name, &*release.status));
@@ -303,6 +337,9 @@ fn reads_and_changes_helm_releases() {
     }
     test.kubectl(&["delete", "secret", "sh.helm.release.v1.forged.v1"]);
     cluster.uninstall_release(&releases[0], &control).unwrap();
-    assert_eq!(cluster.releases(&namespaces, &control), Ok(Vec::new()));
+    assert_eq!(
+        cluster.releases(&namespaces, &control),
+        Ok(Releases::default())
+    );
     assert!(test.try_kubectl(&["get", "configmap", "settings"]).is_err());
 }

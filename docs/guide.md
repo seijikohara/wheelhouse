@@ -459,19 +459,21 @@ The page shows at most 500 names and 40 lines of a value. It does not follow the
 ## Manage Helm releases
 
 Press <kbd>⌘6</kbd> to see the Helm releases in the selected namespaces.
-Wheelhouse reads them from the Secrets of the cluster, so you need the permission to read Secrets.
+Wheelhouse reads them from the Secrets and the ConfigMaps of the cluster, so you need the permission to read both types.
+Without one of the permissions, a message above the list names the missing type.
 The page does not follow the cluster. To update it, press <kbd>⌘R</kbd>.
-The state **Unreadable** means that the content of a Secret is damaged or belongs to another release.
+The state **Unreadable** means that the content of the Secret or ConfigMap is damaged or belongs to another release.
 Wheelhouse does not change such a release, or a release with such a revision. The details show the reason.
 
 | Tab of a release | Content |
 | --- | --- |
-| **Overview** | The chart, the versions, the last change, and the notes of the chart |
+| **Overview** | The chart, the versions, the type of the objects that contain the release, the last change, and the notes of the chart |
 | **Values** | **Your values** and **Defaults of the chart**. Wheelhouse does not hide passwords in these values. |
 | **Manifest** | The objects of the release. The values of Secrets are hidden. |
 | **History** | All revisions. **Changes since this revision** shows the different values and objects. |
 
 These changes need the program `helm` in the `PATH` of your login shell. To install it, run `brew install helm`.
+Wheelhouse selects the storage of the release for `helm` with the variable `HELM_DRIVER`.
 
 | Command | Result |
 | --- | --- |

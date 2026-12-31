@@ -703,7 +703,17 @@ fn a_shell_can_run_the_commands_of_helm(cx: &mut TestAppContext) {
         .engine
         .staging
         .releases(&Namespaces::All, &Control::default());
-    let release = release.unwrap().remove(0);
+    let releases = release.unwrap().releases;
+    let release = releases[0].clone();
+    let other = releases.iter().find(|release| release.name == "rates");
+    let command = model.read_with(app.cx, |model, _| {
+        let proposal = Proposals::new(model).uninstall_release(other.unwrap());
+        proposal.commands[0].clone()
+    });
+    assert!(
+        command.starts_with("HELM_DRIVER=configmap helm "),
+        "{command}"
+    );
     let commands = model.read_with(app.cx, |model, _| {
         let proposals = Proposals::new(model);
         [
