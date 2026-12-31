@@ -10,7 +10,9 @@ use gpui_kit::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
         collapsible::Collapsible,
-        h_flex, v_flex,
+        h_flex,
+        progress::Progress,
+        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
@@ -19,7 +21,7 @@ use gpui_kit::{
 use jiff::Timestamp;
 use serde_json::Value;
 use wheelhouse_core::{NodeUsage, Object, ObjectKey, ObjectRef};
-use wheelhouse_insight::{self as insight, Finding, RelationKind, Target};
+use wheelhouse_insight::{self as insight, Finding, Health, RelationKind, Target};
 
 use super::{DetailsPanel, kind_id};
 use crate::{
@@ -30,7 +32,7 @@ use crate::{
         kinds::{items, text, to_insight},
         schedule::next_start,
     },
-    theme::{BODY, CAPTION, severity_color},
+    theme::{BODY, CAPTION, health_color, severity_color},
     ui::elements::{
         Fact, banner, caption, code, copy_button, disclosure, fact, facts, heading, load_bar,
         prose, state_shape,
@@ -359,7 +361,7 @@ impl DetailsPanel {
                         h_flex()
                             .flex_none()
                             .gap_1p5()
-                            .text_color(crate::theme::health_color(summary.health, cx))
+                            .text_color(health_color(summary.health, cx))
                             .child(state_shape(summary.health, cx))
                             .child(summary.text)
                     }))
@@ -660,10 +662,23 @@ fn replicas(json: &Value, cx: &App) -> Fact {
     let updated = number("/status/updatedReplicas")
         .or_else(|| number("/status/updatedNumberScheduled"))
         .unwrap_or(wanted);
+    let health = if ready < wanted {
+        Health::Pending
+    } else {
+        Health::Good
+    };
+    // Without a wanted pod, the share is no number, and the bar is empty.
+    let percent = ready as f32 / wanted as f32 * 100.;
     let mut content = v_flex()
         .gap_1()
         .child(format!("{ready} of {wanted} ready"))
-        .child(load_bar(ready, None, Some(wanted), cx).w_full());
+        .child(
+            Progress::new("ready-pods")
+                .small()
+                .value(percent)
+                .color(health_color(health, cx))
+                .accessibility_label("Ready pods"),
+        );
     if updated < wanted {
         content = content.child(caption(
             format!("The update has reached {updated} of {wanted}"),

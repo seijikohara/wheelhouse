@@ -11,7 +11,7 @@ mod tabs;
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, InputEvent as _,
+    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, Hsla, InputEvent as _,
     MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Role, TestAppContext,
     VisualTestContext, Window,
     base::Root,
@@ -22,7 +22,7 @@ use wheelhouse_core::{
     Context as ClusterContext, Control, Error, Namespaces, Notice, Object, ObjectRef, Owner,
     Releases, ResourceType,
 };
-use wheelhouse_insight::Side;
+use wheelhouse_insight::{Health, Side};
 
 use super::{ClusterView, Shell, dialogs::review, object_commands::ObjectCommand, sidebar::Place};
 use crate::{
@@ -37,7 +37,7 @@ use crate::{
     quit::QuitQuestion,
     settings::{Settings, Values},
     testing::{InventedEngine, resource},
-    theme,
+    theme::{self, health_color},
 };
 
 /// The window of the app.
@@ -821,6 +821,70 @@ fn the_search_finds_lines_of_a_log(cx: &mut TestAppContext) {
     assert_eq!(state(&app).2, found);
     app.press("escape");
     assert_eq!(state(&app), (None, 0, shown));
+}
+
+/// The bar of the ready pods in the details of a workload.
+#[derive(Debug, PartialEq)]
+struct ReadyBar {
+    role: Role,
+    name: String,
+    percent: f64,
+    color: Hsla,
+}
+
+impl TestApp<'_> {
+    /// Changes the pods of the Deployment `search`, and returns the bar in its details.
+    fn ready_bar(&mut self, ready: u32, wanted: u32) -> ReadyBar {
+        let mut search = self.json("Deployment", "search");
+        search["spec"]["replicas"] = wanted.into();
+        search["status"]["readyReplicas"] = ready.into();
+        self.engine.staging.put(search);
+        self.cx.run_until_parked();
+        self.show_tab(self.object("Deployment", "search"), DetailTab::Overview);
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                let bar = window.find("ready-pods");
+                let bounds = bar.bounds().scale(window.scale_factor());
+                let quads = window.painted_quads();
+                // The amount is above the track.
+                let amount = quads.iter().rfind(|quad| {
+                    quad.bounds.origin == bounds.origin
+                        && quad.bounds.size.height == bounds.size.height
+                });
+                ReadyBar {
+                    role: bar.role().unwrap(),
+                    name: bar.label().unwrap_or_default().to_owned(),
+                    percent: bar.numeric_value().unwrap(),
+                    color: amount.unwrap().background.as_solid().unwrap(),
+                }
+            })
+            .unwrap()
+    }
+}
+
+#[gpui_kit::test]
+fn the_bar_of_the_pods_has_the_color_of_the_state(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let colors = |app: &mut TestApp<'_>| {
+        app.cx
+            .update(|cx| [Health::Good, Health::Pending].map(|health| health_color(health, cx)))
+    };
+    let [good, pending] = colors(&mut app);
+    assert_ne!(good, pending);
+    let bar = |percent, color| ReadyBar {
+        role: Role::ProgressIndicator,
+        name: "Ready pods".to_owned(),
+        percent,
+        color,
+    };
+    assert_eq!(app.ready_bar(2, 2), bar(100., good));
+    assert_eq!(app.ready_bar(1, 2), bar(50., pending));
+    // The share is above the limit that makes the bar of the use yellow.
+    assert_eq!(app.ready_bar(10, 10), bar(100., good));
+    // A cluster stops the additional pods after a smaller number.
+    assert_eq!(app.ready_bar(3, 2), bar(100., good));
 }
 
 #[gpui_kit::test]
