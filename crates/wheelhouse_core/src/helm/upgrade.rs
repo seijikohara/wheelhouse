@@ -40,7 +40,8 @@ impl FromStr for ChartLocation {
         let mut schemes = REPOSITORIES.into_iter().chain([REGISTRY]);
         let Some(rest) = schemes.find_map(|scheme| text.strip_prefix(scheme)) else {
             return Err(Error::NotPossible(
-                "The location of a chart starts with https://, oci://, or the / of a full path"
+                "The location of a chart starts with https://, http://, oci://, or the / of a \
+                 full path"
                     .to_owned(),
             ));
         };
@@ -338,6 +339,10 @@ mod tests {
             location(" https://charts.example.com/stable "),
             ChartLocation::Repository("https://charts.example.com/stable".to_owned())
         );
+        assert_eq!(
+            location("http://localhost:8080"),
+            ChartLocation::Repository("http://localhost:8080".to_owned())
+        );
         let registry = location("oci://example.com/charts/web");
         assert!(matches!(registry, ChartLocation::Registry(_)));
         assert_eq!(registry.to_string(), "oci://example.com/charts/web");
@@ -354,7 +359,9 @@ mod tests {
             "file:///tmp/a",
         ] {
             let error = text.parse::<ChartLocation>().unwrap_err().to_string();
-            assert!(error.contains("starts with https://"), "{error}");
+            for form in REPOSITORIES.into_iter().chain([REGISTRY, "full path"]) {
+                assert!(error.contains(form), "{form} is not in: {error}");
+            }
         }
         for text in ["https://", "oci:///web", "https://example.com/a b"] {
             assert!(text.parse::<ChartLocation>().is_err(), "{text}");
