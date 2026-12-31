@@ -12,16 +12,31 @@ const DELETE: u8 = 0x7f;
 /// The largest position that the mouse report without SGR can express.
 const LARGEST_LEGACY_POSITION: usize = 222;
 
+/// The effect of ⌥ on a key that types text.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum OptionKey {
+    /// The program receives the key after an escape character.
+    #[default]
+    Meta,
+    /// The keyboard layout selects a symbol.
+    Symbols,
+}
+
 /// Returns the bytes for a key, or `None` if the key types text.
 ///
 /// The input method handles text, because it can combine keys.
-pub fn encode(keystroke: &Keystroke, mode: TermMode) -> Option<Vec<u8>> {
+pub fn encode(keystroke: &Keystroke, mode: TermMode, option: OptionKey) -> Option<Vec<u8>> {
     let modifiers = keystroke.modifiers;
     // ⌘ and the Globe key belong to the app and to the system.
     if modifiers.platform || modifiers.function {
         return None;
     }
     let key = keystroke.key.as_str();
+    let types_text = key == "space" || key.chars().count() == 1;
+    let types_symbol = option == OptionKey::Symbols && modifiers.alt && !modifiers.control;
+    if types_text && types_symbol {
+        return None;
+    }
     special(key, modifiers, mode).or_else(|| character(key, modifiers))
 }
 
@@ -242,7 +257,11 @@ mod tests {
     use super::*;
 
     fn bytes(key: &'static str, mode: TermMode) -> Option<String> {
-        let bytes = encode(&Keystroke::parse(key).unwrap(), mode)?;
+        bytes_with(key, mode, OptionKey::Meta)
+    }
+
+    fn bytes_with(key: &'static str, mode: TermMode, option: OptionKey) -> Option<String> {
+        let bytes = encode(&Keystroke::parse(key).unwrap(), mode, option)?;
         Some(String::from_utf8(bytes).unwrap())
     }
 
@@ -323,6 +342,28 @@ mod tests {
                 Some(sequence),
                 "{key}"
             );
+        }
+    }
+
+    #[test]
+    fn option_can_type_symbols() {
+        let sequence = |key| bytes_with(key, TermMode::NONE, OptionKey::Symbols);
+        for key in ["alt-b", "alt-shift-b", "alt-.", "alt-5", "alt-space"] {
+            assert_eq!(sequence(key), None, "{key}");
+        }
+        // These keys type no symbol, so ⌥ keeps its effect.
+        for key in [
+            "alt-left",
+            "alt-right",
+            "alt-up",
+            "alt-enter",
+            "alt-backspace",
+            "ctrl-alt-c",
+            "ctrl-alt-space",
+        ] {
+            let expected = bytes(key, TermMode::NONE);
+            assert!(expected.is_some(), "{key}");
+            assert_eq!(sequence(key), expected, "{key}");
         }
     }
 

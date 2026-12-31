@@ -23,7 +23,7 @@ use crate::{
     Clear, KEY_CONTEXT, Style,
     frame::{Composition, Frame, View, cursor_position},
     input::TextInput,
-    keys,
+    keys::{self, OptionKey},
     paint::{self, Geometry},
     pointer::Pointer,
     screen::{Cells, Screen},
@@ -72,6 +72,7 @@ pub enum TerminalEvent {
 pub struct Terminal {
     pub(crate) screen: Screen,
     style: Style,
+    option_key: OptionKey,
     pub(crate) focus: FocusHandle,
     pub(crate) geometry: Option<Geometry>,
     /// The output that the screen does not show yet.
@@ -128,6 +129,7 @@ impl Terminal {
         Self {
             screen: Screen::new(Cells::INITIAL),
             style,
+            option_key: OptionKey::default(),
             focus,
             geometry: None,
             queue: VecDeque::new(),
@@ -166,6 +168,11 @@ impl Terminal {
     pub fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
         self.style = style;
         cx.notify();
+    }
+
+    /// Changes the effect of ⌥ on the next keys.
+    pub fn set_option_key(&mut self, option_key: OptionKey) {
+        self.option_key = option_key;
     }
 
     /// Returns the selected text, or `None` if the user selected nothing.
@@ -340,7 +347,7 @@ impl Terminal {
         if let Some(scroll) = scroll {
             self.screen.scroll(scroll);
             cx.notify();
-        } else if let Some(bytes) = keys::encode(keystroke, mode) {
+        } else if let Some(bytes) = keys::encode(keystroke, mode, self.option_key) {
             self.input(bytes, cx);
         } else {
             // The input method receives the key.

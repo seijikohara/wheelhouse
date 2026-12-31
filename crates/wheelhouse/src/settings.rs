@@ -56,6 +56,9 @@ pub struct Values {
     pub shows_log_times: bool,
     /// The seconds between two measurements of the resource usage.
     pub metrics_interval: u32,
+    /// Whether ⌥ types the symbols of the keyboard layout in a shell. It is the
+    /// Meta key otherwise.
+    pub option_types_symbols: bool,
     /// The forwarded ports of the previous start.
     pub forwards: Vec<SavedForward>,
 }
@@ -106,6 +109,7 @@ impl Default for Values {
             wraps_logs: false,
             shows_log_times: true,
             metrics_interval: METRICS_INTERVALS[1],
+            option_types_symbols: false,
             forwards: Vec::new(),
         }
     }

@@ -33,6 +33,9 @@ use crate::{
 const WIDTH: f32 = 640.;
 /// The largest height of the content. The window has at least 640 pixels.
 const HEIGHT: f32 = 480.;
+/// The numbers of the choices for ⌥ in a shell.
+const META: u32 = 0;
+const SYMBOLS: u32 = 1;
 
 struct SettingsView {
     shell: Entity<Shell>,
@@ -305,6 +308,22 @@ impl Render for SettingsView {
                     intervals,
                     values.metrics_interval,
                     |values, seconds| values.metrics_interval = seconds,
+                ),
+                cx,
+            ))
+            .child(row(
+                "Option key in the shell",
+                "Meta sends commands to the shell. \
+                 Symbols types the characters of your keyboard layout.",
+                choice(
+                    "option-key",
+                    [(META, "Meta".to_owned()), (SYMBOLS, "Symbols".to_owned())],
+                    if values.option_types_symbols {
+                        SYMBOLS
+                    } else {
+                        META
+                    },
+                    |values, option| values.option_types_symbols = option == SYMBOLS,
                 ),
                 cx,
             ))

@@ -25,6 +25,7 @@ mod tests;
 // The examples pass text of an input method, which has no other public way.
 #[doc(hidden)]
 pub use input::TextInput;
+pub use keys::OptionKey;
 pub use style::Style;
 pub use terminal::{Terminal, TerminalEvent};
 

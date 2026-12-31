@@ -11,7 +11,7 @@ use gpui_kit::{
 use wheelhouse_core::{
     Control, DebugOptions, Error, ObjectRef, ShellEvent, ShellOptions, WindowSize,
 };
-use wheelhouse_terminal::{Style, Terminal, TerminalEvent};
+use wheelhouse_terminal::{OptionKey, Style, Terminal, TerminalEvent};
 
 use super::elements::{Placeholder, plain, reading};
 use crate::{
@@ -89,6 +89,15 @@ fn style(window: &Window, cx: &App) -> Style {
     }
 }
 
+/// Returns the effect of ⌥ that the user selected.
+fn option_key(cx: &App) -> OptionKey {
+    if Settings::get(cx).option_types_symbols {
+        OptionKey::Symbols
+    } else {
+        OptionKey::Meta
+    }
+}
+
 /// Returns whether an error means that the image has no shell.
 fn has_no_shell(error: &Error) -> bool {
     let message = error.to_string();
@@ -105,11 +114,18 @@ impl ShellView {
         cx: &mut Context<Self>,
     ) -> Self {
         let style = style(window, cx);
-        let terminal = cx.new(|cx| Terminal::new(style, window, cx));
+        let terminal = cx.new(|cx| {
+            let mut terminal = Terminal::new(style, window, cx);
+            terminal.set_option_key(option_key(cx));
+            terminal
+        });
         let subscriptions = vec![
             cx.subscribe(&terminal, Self::handle),
             cx.observe_global_in::<Theme>(window, Self::restyle),
-            cx.observe_global_in::<Settings>(window, |_, window, cx| {
+            cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                let option_key = option_key(cx);
+                this.terminal
+                    .update(cx, |terminal, _| terminal.set_option_key(option_key));
                 // The size of the text changes after the settings.
                 cx.defer_in(window, Self::restyle);
             }),

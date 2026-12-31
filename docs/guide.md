@@ -308,7 +308,8 @@ The container stays in the description of the pod until the pod is deleted.
 | Open a link | <kbd>⌘</kbd> and a click |
 | Select text while a program uses the mouse | <kbd>⇧</kbd> and drag |
 
-<kbd>⌥</kbd> works as the Meta key. You thus cannot type symbols that need <kbd>⌥</kbd>.
+By default, <kbd>⌥</kbd> works as the Meta key.
+To type the symbols of your keyboard layout with <kbd>⌥</kbd>, such as the brackets of the German layout, set **Option key in the shell** to **Symbols** in the [settings](#change-the-settings).
 
 ## Forward a port
 
@@ -497,6 +498,7 @@ Press <kbd>⌘,</kbd> to open the settings:
 | **Text size** | 16 | The size of the text, from 12 to 22. The setting shows it in percent. |
 | **Lines of a log** | 50,000 | The number of lines that Wheelhouse keeps in memory for each log |
 | **CPU and memory** | 30 seconds | The time between two measurements of the pods and the nodes |
+| **Option key in the shell** | Meta | **Meta** sends commands such as <kbd>⌥B</kbd> to the shell. **Symbols** types the characters of your keyboard layout. |
 | **Kubeconfig files** | None | More files for the page **Contexts**. Wheelhouse never changes them. |
 | **Contexts** | By the name | The color and the [protection](#protect-a-cluster) of each context |
 
@@ -506,7 +508,7 @@ The menu above a log contains two more settings: **Wrap long lines** and **Show 
 
 Wheelhouse stores its settings in `~/Library/Preferences/io.github.seijikohara.wheelhouse.plist`:
 
-- The text size, the settings of the logs, and the time between two measurements
+- The text size, the settings of the logs, the time between two measurements, and the effect of <kbd>⌥</kbd> in a shell
 - The paths of the kubeconfig files that you added
 - For each context: its name, its server address, the protection, the color, the last connection, and the selected namespaces
 - The open tabs, and the types that you keep at the top of the sidebar

@@ -786,6 +786,33 @@ fn a_shell_receives_the_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_option_key_of_an_open_shell_follows_the_settings(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.show_tab(app.pod("web"), DetailTab::Shell);
+    app.click("open-shell");
+    app.wait(Duration::from_secs(1));
+    // The invented shell shows the characters that it receives.
+    let prompt = |app: &mut TestApp<'_>| {
+        app.press("alt-5->[");
+        app.wait(Duration::from_secs(1));
+        let text = app
+            .cluster()
+            .read_with(app.cx, |cluster, cx| cluster.shell_text(cx).unwrap());
+        text.trim_end().ends_with('[')
+    };
+    assert!(!prompt(&mut app));
+    app.cx
+        .update(|cx| Settings::update(cx, |values| values.option_types_symbols = true));
+    app.cx.run_until_parked();
+    assert!(prompt(&mut app));
+
+    app.press("cmd-,");
+    app.click(("option-key", 0_u32));
+    assert!(!app.cx.read(|cx| Settings::get(cx).option_types_symbols));
+}
+
+#[gpui_kit::test]
 fn a_protected_cluster_opens_no_shell(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("production");

@@ -189,7 +189,7 @@ A real cluster needs more time, because the network is slower.
 - **CPU and memory:** The cluster needs [metrics-server](https://github.com/kubernetes-sigs/metrics-server) for these values.
 - **Helm:** Wheelhouse shows only releases that Helm stores in Secrets, which is the default. A rollback and a removal need the program `helm`. Wheelhouse cannot install or upgrade a chart.
 - **Logs:** One log contains at most 100 containers, 50,000 lines, and 64 MiB of text.
-- **Shell:** <kbd>⌥</kbd> works as the Meta key. Keyboard layouts that type symbols with <kbd>⌥</kbd>, such as the German one, cannot type them in the shell. Joined emoji and Arabic letters appear one by one.
+- **Shell:** Joined emoji and Arabic letters appear one by one.
 - **Untested situations:** The input of Japanese in a shell and the sleep of a Mac during a connection are untested.
 - **Languages:** The app is available only in English.
 - **Not included:** Wheelhouse does not create clusters, show the history of metrics, or support plugins.
