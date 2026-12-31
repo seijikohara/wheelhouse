@@ -94,6 +94,7 @@ Wheelhouse uses the `id-token` of the user. After its end, Wheelhouse requests a
 - **Shared tokens:** All contexts with the same user share the new tokens until you quit Wheelhouse.
 - **Refresh tokens for one use:** Some identity providers accept a refresh token only once. After Wheelhouse used the token, `kubectl` and the next start of Wheelhouse need a new sign-in.
 - **Time limit:** The identity provider must answer within 30 seconds. Otherwise, Wheelhouse does not send your request to the cluster, and the message names the provider.
+- **Busy provider:** The identity provider can refuse a request for some time, with the HTTP status 429. Your sign-in stays valid. If the provider requests a pause, the message shows its length.
 - **Certificate:** macOS must trust the certificate of the identity provider. Wheelhouse ignores `idp-certificate-authority` in the kubeconfig file.
 - **After a new sign-in:** The next request uses the new tokens of the kubeconfig file. To update all pages at once, select **File** > **Reconnect**.
 - **After a failure:** Wheelhouse pauses before the next attempt. The pause starts with 5 seconds, and grows up to 5 minutes until a request succeeds. New settings in the kubeconfig file end the pause.
@@ -651,6 +652,7 @@ A dialog or a page shows the text of an error. Part of the text comes from the c
 | **The cluster rejected your credentials** | Sign in again, and select **File** > **Reconnect**. |
 | **You have no permission** | Ask the administrator of the cluster for the permission. |
 | **The identity provider … cannot be reached** | Check the network and the VPN. The cluster did not receive the request, so a change is not in effect. |
+| **The identity provider … is busy** | Wait for the time in the message, and try again. A new sign-in is not necessary. The cluster did not receive the request, so a change is not in effect. |
 | **… cannot be reached** | Check the network, the VPN, and the proxy in the kubeconfig. |
 | **The certificate of … is not trusted** | Correct the certificate authority in the kubeconfig. |
 | **… The change did not run. Review it again** | The object is not the one that you reviewed. Read the new differences in the dialog before the next attempt. For a Helm release, close the dialog, and press <kbd>⌘R</kbd>. For an upgrade, click **Cancel**, and then click **Review changes…** again. |

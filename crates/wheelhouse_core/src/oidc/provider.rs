@@ -15,7 +15,11 @@ use percent_encoding::utf8_percent_encode;
 use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{CLIENT, ISSUER, RENEWAL_TIMEOUT, Settings, failure, sign_in_again};
-use crate::{Error, connection::cryptography, request::RESERVED};
+use crate::{
+    Error,
+    connection::{cryptography, requested_pause},
+    request::RESERVED,
+};
 
 /// The place of the description of a provider, below its address.
 const DISCOVERY: &str = "/.well-known/openid-configuration";
@@ -133,6 +137,13 @@ async fn send(
     let response = client.request(request).await;
     let response = response.map_err(|error| unreachable(settings, &error))?;
     let status = response.status();
+    // The status says nothing about the refresh token, so a new sign-in is not necessary.
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        return Err(Error::ProviderBusy {
+            provider: name(settings),
+            pause: requested_pause(response.headers()),
+        });
+    }
     let body = response.into_body().collect().await;
     let body = body.map_err(|error| unreachable(settings, &error))?;
     Ok((status, body.to_bytes().to_vec()))

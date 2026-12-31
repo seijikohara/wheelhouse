@@ -427,8 +427,8 @@ mod tests {
         delay: Arc<Mutex<Duration>>,
         /// The time in seconds when the next token expires. The later ones never expire.
         next_expiry: Arc<Mutex<i64>>,
-        /// The status of the answers that contain no token.
-        failure: Arc<Mutex<Option<u16>>>,
+        /// The status and the header `Retry-After` of the answers that contain no token.
+        failure: Arc<Mutex<Option<(u16, &'static str)>>>,
     }
 
     impl Provider {
@@ -474,6 +474,7 @@ mod tests {
                 let Some(request) = Request::read(&mut stream) else {
                     continue;
                 };
+                let mut pause = "0";
                 let (code, answer) = if request.path == "/.well-known/openid-configuration" {
                     (200, json!({"token_endpoint": endpoint}))
                 } else {
@@ -484,7 +485,10 @@ mod tests {
                     thread::sleep(delay);
                     let failure = *failure.lock().unwrap();
                     match (failure, is_next) {
-                        (Some(code), _) => (code, json!({})),
+                        (Some((code, requested)), _) => {
+                            pause = requested;
+                            (code, json!({}))
+                        }
                         (None, true) => {
                             count += 1;
                             let refresh_token = format!("refresh-{}", count + 1);
@@ -502,7 +506,7 @@ mod tests {
                 let _ = write!(
                     stream.get_mut(),
                     "HTTP/1.1 {code} Answer\r\nContent-Length: {}\r\n\
-                     Connection: close\r\n\r\n{answer}",
+                     Retry-After: {pause}\r\nConnection: close\r\n\r\n{answer}",
                     answer.len()
                 );
                 stream.get_mut().conn.send_close_notify();
@@ -789,7 +793,7 @@ mod tests {
         let provider = start_provider(&folder, later);
         let server = start_server_with_helm();
         let cluster = server.connect_as(&user(&provider, "refresh-1"));
-        *provider.failure.lock().unwrap() = Some(500);
+        *provider.failure.lock().unwrap() = Some((500, "0"));
         let error = uninstall(&cluster, None);
         assert!(matches!(error, Error::Command { .. }), "{error:?}");
         assert_eq!(recorded(&server, "token"), Some(token("1", later)));
@@ -802,7 +806,7 @@ mod tests {
             uninstall(&cluster, None),
             Error::SignInEnds(Timestamp::from_second(1).unwrap())
         );
-        *provider.failure.lock().unwrap() = Some(500);
+        *provider.failure.lock().unwrap() = Some((500, "0"));
         let error = uninstall(&cluster, None);
         assert!(matches!(error, Error::Authentication { .. }), "{error:?}");
     }
@@ -830,7 +834,7 @@ mod tests {
         let second = end(10);
         *provider.next_expiry.lock().unwrap() = second;
         assert_eq!(uninstall(&cluster, None), Error::SignInEnds(time(second)));
-        *provider.failure.lock().unwrap() = Some(500);
+        *provider.failure.lock().unwrap() = Some((500, "0"));
         let error = uninstall(&cluster, Some(time(second)));
         assert!(matches!(error, Error::Command { .. }), "{error:?}");
         assert_eq!(recorded(&server, "token"), Some(token("4", second)));
@@ -894,6 +898,39 @@ mod tests {
         // The next request does not wait for the provider again.
         assert_eq!(read(&cluster, &server), Err(error));
         assert_eq!(provider.requests(), 2);
+    }
+
+    #[test]
+    fn a_busy_provider_needs_no_new_sign_in() {
+        let Some(folder) = certificates("a_busy_provider_needs_no_new_sign_in") else {
+            return;
+        };
+        let provider = start_provider(&folder, FOREVER);
+        let server = start_server();
+        let user = user(&provider, "refresh-1");
+        let folder = server.folder.path();
+        let context = write_context(folder, &server.address, &user);
+        let connect = || {
+            let (environment, control) = (environment(folder), Control::default());
+            Cluster::connect(&context, &environment, false, &control)
+        };
+        for (pause, advice) in [("90", "Wait for 90 seconds"), ("", "Wait for some time")] {
+            *provider.failure.lock().unwrap() = Some((429, pause));
+            let error = connect().unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "The identity provider {} is busy. {advice}, and try again",
+                    provider.address
+                )
+            );
+            assert!(error.is_temporary());
+        }
+        // The app does not ask a busy provider in another way.
+        assert_eq!(provider.requests(), 2);
+        // The refresh token stays valid.
+        *provider.failure.lock().unwrap() = None;
+        assert_eq!(read(&connect().unwrap(), &server), Ok(token("1", FOREVER)));
     }
 
     #[test]

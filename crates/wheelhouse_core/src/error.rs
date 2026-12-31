@@ -1,6 +1,6 @@
 //! The errors of this crate.
 
-use std::{fmt, io, path::PathBuf};
+use std::{fmt, io, path::PathBuf, time::Duration};
 
 use http::StatusCode;
 use jiff::Timestamp;
@@ -11,6 +11,8 @@ use crate::RemainingPod;
 
 /// The longest part of an unknown response that an error contains, in characters.
 const LONGEST_EXCERPT: usize = 300;
+/// The shortest pause that a message shows in minutes.
+const LONG_PAUSE: Duration = Duration::from_secs(120);
 /// The cause of the Kubernetes API for a field that belongs to another manager.
 const CAUSE_FIELD_MANAGER: &str = "FieldManagerConflict";
 /// Replaces a secret in the message of a program.
@@ -106,6 +108,15 @@ pub enum Error {
         server: String,
         /// The reason.
         message: String,
+    },
+    /// The identity provider of the user accepts no more requests at the moment. The sign-in
+    /// of the user stays valid.
+    #[error("{provider} is busy. Wait for {}, and try again", in_words(*.pause))]
+    ProviderBusy {
+        /// The name of the identity provider.
+        provider: String,
+        /// The time that the provider requests.
+        pause: Option<Duration>,
     },
     /// The certificate of the API server is not trusted.
     #[error(
@@ -233,7 +244,7 @@ impl Error {
     pub(crate) fn is_temporary(&self) -> bool {
         match self {
             Self::Unconfirmed(error) => error.is_temporary(),
-            Self::Unreachable { .. } => true,
+            Self::Unreachable { .. } | Self::ProviderBusy { .. } => true,
             Self::Rejected { code, .. } => [
                 StatusCode::TOO_MANY_REQUESTS,
                 StatusCode::BAD_GATEWAY,
@@ -390,6 +401,16 @@ impl From<io::Error> for Error {
     }
 }
 
+/// Returns a pause for a sentence.
+fn in_words(pause: Option<Duration>) -> String {
+    match pause.map(|pause| pause.as_secs()) {
+        None | Some(0) => "some time".to_owned(),
+        Some(1) => "1 second".to_owned(),
+        Some(seconds) if seconds < LONG_PAUSE.as_secs() => format!("{seconds} seconds"),
+        Some(seconds) => format!("{} minutes", seconds.div_ceil(60)),
+    }
+}
+
 fn with_causes(message: String, status: &Status) -> String {
     let causes = status.details.iter().flat_map(|details| &details.causes);
     causes.fold(message, |message, cause| {
@@ -505,6 +526,19 @@ mod tests {
         };
         assert_eq!(code, 502);
         assert!(message.len() < 400, "{message}");
+    }
+
+    #[test]
+    fn a_busy_provider_requests_a_pause() {
+        for (pause, text) in [
+            (None, "some time"),
+            (Some(0), "some time"),
+            (Some(1), "1 second"),
+            (Some(119), "119 seconds"),
+            (Some(121), "3 minutes"),
+        ] {
+            assert_eq!(in_words(pause.map(Duration::from_secs)), text);
+        }
     }
 
     #[test]

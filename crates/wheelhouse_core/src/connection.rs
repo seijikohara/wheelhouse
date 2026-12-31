@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use http::{HeaderValue, Response, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use http_body_util::BodyExt as _;
 use hyper_rustls::HttpsConnector;
 use hyper_util::{
@@ -21,6 +21,7 @@ use hyper_util::{
     },
     rt::{TokioExecutor, TokioTimer},
 };
+use jiff::{Timestamp, fmt::rfc2822};
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
     Api,
@@ -337,7 +338,7 @@ impl Connection {
             // A caller of a change must see the answer. For example, 429 is the
             // answer to an eviction that a disruption budget forbids.
             if is_busy(status) && call.method == http::Method::GET && repetitions < BUSY_RETRIES {
-                let pause = requested_pause(&response)
+                let pause = requested_pause(response.headers())
                     .unwrap_or(BUSY_PAUSE * 2_u32.pow(repetitions))
                     .min(LONGEST_BUSY_PAUSE);
                 repetitions += 1;
@@ -456,9 +457,15 @@ fn is_undecided(status: StatusCode) -> bool {
     )
 }
 
-fn requested_pause(response: &Response<Body>) -> Option<Duration> {
-    let seconds = response.headers().get(header::RETRY_AFTER)?;
-    Some(Duration::from_secs(seconds.to_str().ok()?.parse().ok()?))
+/// Returns the pause in the header `Retry-After`, which contains seconds or a time.
+pub(crate) fn requested_pause(headers: &HeaderMap) -> Option<Duration> {
+    let text = headers.get(header::RETRY_AFTER)?.to_str().ok()?;
+    if let Ok(seconds) = text.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let end = rfc2822::parse(text).ok()?.timestamp();
+    // A time in the past is no pause.
+    end.duration_since(Timestamp::now()).try_into().ok()
 }
 
 /// Builds a client. The kube crate can build one, too, but without the checks of
@@ -795,6 +802,23 @@ printf '{"status": {"token": "token-%d"}}' "$(wc -l < runs)"
         accepts.store(0, Ordering::SeqCst);
         assert!(matches!(list(&cluster), Err(Error::Authentication { .. })));
         assert_eq!(pause(), 5.);
+    }
+
+    #[test]
+    fn a_requested_pause_has_two_forms() {
+        let pause = |text: &str| {
+            let value = HeaderValue::from_str(text).unwrap();
+            requested_pause(&HeaderMap::from_iter([(header::RETRY_AFTER, value)]))
+        };
+        assert_eq!(pause("90"), Some(Duration::from_secs(90)));
+        let end = Timestamp::now() + Duration::from_secs(90);
+        let end = end.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let rest = pause(&end).unwrap();
+        assert!(rest > Duration::from_secs(60) && rest <= Duration::from_secs(90));
+        for text in ["Sun, 06 Nov 1994 08:49:37 GMT", "soon", "-1", ""] {
+            assert_eq!(pause(text), None, "{text}");
+        }
+        assert_eq!(requested_pause(&HeaderMap::new()), None);
     }
 
     #[test]
