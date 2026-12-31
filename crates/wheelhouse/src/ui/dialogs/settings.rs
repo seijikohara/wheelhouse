@@ -155,8 +155,8 @@ impl SettingsView {
         v_flex()
             .gap_1()
             .child(caption(
-                "Wheelhouse always reads ~/.kube/config and the files in KUBECONFIG. \
-                 It never changes these files.",
+                "Wheelhouse reads the files in KUBECONFIG, or ~/.kube/config if KUBECONFIG is \
+                 not set. Wheelhouse never changes the files.",
                 cx,
             ))
             .children(files.into_iter().enumerate().map(|(index, file)| {
