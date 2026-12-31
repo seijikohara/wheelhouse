@@ -8,7 +8,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, StyledExt as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
+        collapsible::Collapsible,
         h_flex,
         input::{Editor, EditorState},
         tab::{Tab, TabBar},
@@ -30,12 +32,12 @@ use crate::{
         proposal::{Proposal, Proposals},
         release::{documents, health, manifest, state, store_name},
     },
-    theme::{BODY, CAPTION, TITLE, health_color, lamp},
+    theme::{BODY, CAPTION, TITLE, health_color},
     ui::{
         dialogs::review,
         differences::Differences,
         elements::{
-            Placeholder, banner, caption, disclosure, facts, heading, icon_button, paragraph,
+            alert, caption, disclosure, explained, fact, facts, heading, icon_button, paragraph,
             plain, reading, scroll_area, state_shape,
         },
     },
@@ -277,13 +279,8 @@ impl ReleaseDetails {
         let place = format!("Helm release in {}", release.namespace);
         let problem = self.problem().map(|problem| {
             let text = format!("Wheelhouse does not change this release. {problem}.");
-            div()
-                .id("release-problem")
-                .test_support()
-                .role(Role::Note)
-                .aria_label(text.clone())
-                .pt_1p5()
-                .child(banner(IconName::TriangleAlert, lamp(cx), text, cx))
+            let id = "release-problem";
+            alert(id, IconName::TriangleAlert, AlertVariant::Warning, text).pt_1p5()
         });
         v_flex()
             .flex_none()
@@ -377,24 +374,22 @@ impl ReleaseDetails {
             )
     }
 
-    fn render_overview(&self, content: &ReleaseContent, cx: &App) -> AnyElement {
+    fn render_overview(&self, content: &ReleaseContent) -> AnyElement {
         let release = &self.release;
         let updated = release.updated_at.map(|time| {
             let ago = format::ago(time, Timestamp::now());
             format!("{ago} ({})", format::date_time(time))
         });
-        let mut rows: Vec<(&'static str, SharedString)> = vec![(
-            "Chart",
-            format!("{} {}", release.chart, release.chart_version).into(),
-        )];
+        let chart = format!("{} {}", release.chart, release.chart_version);
+        let mut rows = vec![fact("Chart", chart)];
         if let Some(version) = &release.app_version {
-            rows.push(("App version", version.clone().into()));
+            rows.push(fact("App version", version.clone()));
         }
-        rows.push(("Revision", release.revision.to_string().into()));
-        rows.extend(updated.map(|text| ("Updated", text.into())));
-        rows.push(("Stored in", store_name(release.store).into()));
+        rows.push(fact("Revision", release.revision.to_string()));
+        rows.extend(updated.map(|text| fact("Updated", text)));
+        rows.push(fact("Stored in", store_name(release.store)));
         if !release.description.is_empty() {
-            rows.push(("Last change", release.description.clone().into()));
+            rows.push(fact("Last change", release.description.clone()));
         }
         let notes = content.notes.trim();
         let notes = (!notes.is_empty()).then(|| {
@@ -406,7 +401,7 @@ impl ReleaseDetails {
         v_flex()
             .p_4()
             .gap_6()
-            .child(facts(rows, cx))
+            .child(facts(rows))
             .children(notes)
             .into_any_element()
     }
@@ -501,18 +496,23 @@ impl ReleaseDetails {
             .child(caption(detail.join(" · "), cx))
             .children((!is_present).then(|| {
                 let release = release.clone();
-                disclosure(("changes", revision), changes.is_some(), cx)
-                    .test_support()
-                    .aria_label(format!("Changes since revision {revision}"))
-                    .child("Changes since this revision")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_changes(&release, cx);
-                    }))
-            }))
-            .children(changes.map(|changes| match changes {
-                Loaded::Reading => caption("Reading the revision…", cx).into_any_element(),
-                Loaded::Failed(error) => caption(plain(error), cx).into_any_element(),
-                Loaded::Ready(differences) => differences.render(cx),
+                let content = changes.map(|changes| match changes {
+                    Loaded::Reading => caption("Reading the revision…", cx).into_any_element(),
+                    Loaded::Failed(error) => caption(plain(error), cx).into_any_element(),
+                    Loaded::Ready(differences) => differences.render(cx),
+                });
+                let label = format!("Changes since revision {revision}");
+                let title = "Changes since this revision";
+                Collapsible::new()
+                    .open(changes.is_some())
+                    .gap_1()
+                    .child(
+                        disclosure(("changes", revision), changes.is_some(), label, title, cx)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_changes(&release, cx);
+                            })),
+                    )
+                    .content(v_flex().children(content))
             }))
             .into_any_element()
     }
@@ -521,16 +521,13 @@ impl ReleaseDetails {
         let area = |id: &'static str, content: AnyElement| {
             scroll_area(id, &self.scroll, |area| area.child(content)).into_any_element()
         };
-        let failure = |title: &'static str, error: &Error, cx: &App| {
-            Placeholder::new(IconName::Ban, title)
-                .explanation(plain(error))
-                .render(cx)
-                .into_any_element()
+        let failure = |title: &'static str, error: &Error| {
+            explained(IconName::Ban, title, plain(error)).into_any_element()
         };
         if self.tab == ReleaseTab::History {
             return match &self.history {
                 Loaded::Reading => reading("Reading the history…", cx).into_any_element(),
-                Loaded::Failed(error) => failure("Cannot read the history", error, cx),
+                Loaded::Failed(error) => failure("Cannot read the history", error),
                 Loaded::Ready(history) => {
                     let rows: Vec<_> = history
                         .iter()
@@ -543,7 +540,7 @@ impl ReleaseDetails {
         }
         let content = match &self.content {
             Loaded::Reading => return reading("Reading the release…", cx).into_any_element(),
-            Loaded::Failed(error) => return failure("Cannot read the release", error, cx),
+            Loaded::Failed(error) => return failure("Cannot read the release", error),
             Loaded::Ready(content) => content.clone(),
         };
         match (self.tab, &content.manifest) {
@@ -558,11 +555,8 @@ impl ReleaseDetails {
                 )
                 .child(viewer(&self.manifest, "The objects of the release"))
                 .into_any_element(),
-            (ReleaseTab::Manifest, Err(error)) => failure("Cannot read the objects", error, cx),
-            _ => area(
-                "release-overview",
-                self.render_overview(&content.content, cx),
-            ),
+            (ReleaseTab::Manifest, Err(error)) => failure("Cannot read the objects", error),
+            _ => area("release-overview", self.render_overview(&content.content)),
         }
     }
 }

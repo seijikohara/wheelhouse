@@ -3,12 +3,13 @@
 use std::{
     cmp::{Ordering, Reverse},
     collections::HashMap,
+    iter::Peekable,
     sync::Arc,
 };
 
 use gpui_kit::SharedString;
 use jiff::Timestamp;
-use wheelhouse_core::{Amounts, Cell, Column, ColumnKind, ObjectKey, Row};
+use wheelhouse_core::{Amounts, Cell, Column, ColumnKind, Row};
 use wheelhouse_insight::{Health, Summary};
 
 use crate::format;
@@ -65,6 +66,8 @@ impl Value {
 /// A row of the list with everything that the app adds.
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// The namespace and the name, which identify the row in the table.
+    pub id: SharedString,
     pub row: Arc<Row>,
     pub summary: Option<Summary>,
     pub load: Option<Load>,
@@ -81,6 +84,26 @@ pub struct Load {
 }
 
 impl Entry {
+    /// Creates the entry of a row. An unchanged row keeps its `id`, because a new text for
+    /// each row takes time in a long list.
+    pub fn new(
+        row: Arc<Row>,
+        id: Option<SharedString>,
+        summary: Option<Summary>,
+        load: Option<Load>,
+    ) -> Self {
+        let id = id.unwrap_or_else(|| {
+            let namespace = row.key.namespace.as_deref().unwrap_or_default();
+            format!("{namespace}/{}", row.key.name).into()
+        });
+        Self {
+            id,
+            row,
+            summary,
+            load,
+        }
+    }
+
     pub fn health(&self) -> Health {
         self.summary
             .as_ref()
@@ -168,6 +191,19 @@ impl Entry {
             }
         })
     }
+}
+
+/// Returns the `id` of an unchanged row. The earlier entries and the rows of the successive
+/// calls are in the order of the keys.
+pub fn known_id(
+    earlier: &mut Peekable<impl Iterator<Item = Entry>>,
+    row: &Arc<Row>,
+) -> Option<SharedString> {
+    let is_same = |entry: &Entry| Arc::ptr_eq(&entry.row, row);
+    if !earlier.peek().is_some_and(is_same) {
+        while earlier.next_if(|entry| entry.row.key < row.key).is_some() {}
+    }
+    earlier.next_if(is_same).map(|entry| entry.id)
 }
 
 /// Returns the position of a state in the order of its urgency.
@@ -386,6 +422,22 @@ pub fn arrange(
     shown
 }
 
+/// Returns the new number of a position between the rows after an update. The position stays
+/// below the closest row above it that still exists. Without rows, the number stays the same.
+pub fn follow(position: usize, earlier: &[Entry], shown: &[Entry]) -> usize {
+    if earlier.is_empty() || shown.is_empty() {
+        return position;
+    }
+    let rows: HashMap<&str, usize> = shown
+        .iter()
+        .enumerate()
+        .map(|(row, entry)| (entry.id.as_str(), row))
+        .collect();
+    let mut above = earlier.iter().take(position).rev();
+    let row = above.find_map(|entry| rows.get(entry.id.as_str()));
+    row.map_or(0, |row| row + 1)
+}
+
 /// Returns the number of the entries with each state that needs a word.
 pub fn healths(entries: &[Entry]) -> Vec<(Health, usize)> {
     let mut counts: HashMap<u8, (Health, usize)> = HashMap::new();
@@ -399,13 +451,10 @@ pub fn healths(entries: &[Entry]) -> Vec<(Health, usize)> {
         .collect()
 }
 
-/// Returns the names of the entries in their order.
-pub fn keys(entries: &[Entry]) -> Vec<ObjectKey> {
-    entries.iter().map(|entry| entry.row.key.clone()).collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use wheelhouse_core::ObjectKey;
+
     use super::*;
 
     fn row(name: &str, cells: Vec<Cell>, labels: &[(&str, &str)]) -> Arc<Row> {
@@ -428,18 +477,17 @@ mod tests {
     }
 
     fn entry(name: &str, health: Health) -> Entry {
-        Entry {
-            row: row(
-                name,
-                vec![Cell::Number(1.)],
-                &[("app.example.com/name", "web")],
-            ),
-            summary: Some(Summary {
-                text: "Runs".to_owned(),
-                health,
-            }),
-            load: None,
-        }
+        let labels = [("app.example.com/name", "web")];
+        let summary = Summary {
+            text: "Runs".to_owned(),
+            health,
+        };
+        Entry::new(
+            row(name, vec![Cell::Number(1.)], &labels),
+            None,
+            Some(summary),
+            None,
+        )
     }
 
     fn names(entries: &[Entry]) -> Vec<&str> {

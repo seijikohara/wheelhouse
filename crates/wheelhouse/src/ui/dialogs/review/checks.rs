@@ -1,20 +1,18 @@
 //! The answers of the cluster to the check of a change, and what the user must know about
 //! the change.
 
-use gpui_kit::{
-    AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::{ActiveTheme as _, StyledExt as _, v_flex},
-    div,
-    prelude::FluentBuilder as _,
-};
+use gpui_kit::{AnyElement, IntoElement as _, component::alert::AlertVariant};
 use wheelhouse_core::{Check, Notice, Owner, ReviewedChange};
 
 use super::{
     Preview, Question, ReviewDialog,
     parts::{NAMES, explain, pod_text},
 };
-use crate::{assets::IconName, format, ui::elements::banner};
+use crate::{
+    assets::IconName,
+    format,
+    ui::elements::{alert, titled_alert},
+};
 
 /// The answers that differ from an acceptance.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -83,7 +81,7 @@ impl Answers {
 impl ReviewDialog {
     /// Shows the objects that the cluster would not delete or evict now. The answer can
     /// change at any time, so it does not block the button.
-    pub(super) fn render_checks(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_checks(&self) -> Option<AnyElement> {
         if self.is_working() {
             return None;
         }
@@ -114,11 +112,11 @@ impl ReviewDialog {
             return None;
         }
         let has_refusal = !answers.refused.is_empty();
-        Some(render_lines("review-checks", lines, has_refusal, cx))
+        Some(render_lines("review-checks", &lines, has_refusal))
     }
 
     /// Shows the end of the sign-in, and how to start the change despite it.
-    pub(super) fn render_sign_in_end(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_sign_in_end(&self) -> Option<AnyElement> {
         let (end, change) = (self.sign_in_end?, self.helm_change()?);
         let button = &self.proposal.as_ref()?.button;
         let lines = vec![
@@ -129,11 +127,11 @@ impl ReviewDialog {
                 change.noun()
             ),
         ];
-        Some(render_lines("sign-in-end", lines, true, cx))
+        Some(render_lines("sign-in-end", &lines, true))
     }
 
     /// Shows what the user must know about a manifest that the cluster accepts.
-    pub(super) fn render_notices(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_notices(&self) -> Option<AnyElement> {
         let Preview::Ready(reviewed) = &self.preview else {
             return None;
         };
@@ -142,7 +140,7 @@ impl ReviewDialog {
         let more = lines.len().saturating_sub(NAMES);
         lines.truncate(NAMES);
         lines.extend((more > 0).then(|| format!("and {more} more")));
-        (!lines.is_empty()).then(|| render_lines("review-notices", lines, false, cx))
+        (!lines.is_empty()).then(|| render_lines("review-notices", &lines, false))
     }
 }
 
@@ -179,28 +177,14 @@ fn notice_text(notice: &Notice) -> String {
 }
 
 /// Shows some lines in a warning. The first one can be a title.
-fn render_lines(
-    id: &'static str,
-    lines: Vec<String>,
-    has_title: bool,
-    cx: &Context<ReviewDialog>,
-) -> AnyElement {
-    let label = lines.join(". ");
-    let mut lines = lines.into_iter();
-    let first = lines.next().unwrap_or_default();
-    let content = v_flex()
-        .id(id)
-        .test_support()
-        .role(Role::Status)
-        .aria_label(label)
-        .gap_1()
-        .child(
-            div()
-                .when(has_title, |this| this.font_medium())
-                .child(first),
-        )
-        .children(lines);
-    banner(IconName::TriangleAlert, cx.theme().yellow, content, cx).into_any_element()
+fn render_lines(id: &'static str, lines: &[String], has_title: bool) -> AnyElement {
+    let (icon, variant) = (IconName::TriangleAlert, AlertVariant::Warning);
+    match lines {
+        [title, details @ ..] if has_title => {
+            titled_alert(id, icon, variant, title.clone(), details).into_any_element()
+        }
+        lines => alert(id, icon, variant, lines.join("\n")).into_any_element(),
+    }
 }
 
 #[cfg(test)]

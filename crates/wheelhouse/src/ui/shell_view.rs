@@ -13,7 +13,7 @@ use wheelhouse_core::{
 };
 use wheelhouse_terminal::{OptionKey, Style, Terminal, TerminalEvent};
 
-use super::elements::{Placeholder, plain, reading};
+use super::elements::{empty_actions, explained, plain, reading};
 use crate::{
     assets::IconName,
     engine::Keyboard,
@@ -324,20 +324,20 @@ impl Render for ShellView {
                 cx,
             )
             .into_any_element(),
-            State::Failed(_) if self.has_no_shell => {
-                Placeholder::new(IconName::SquareTerminal, "The image has no shell")
-                    .explanation(DEBUG_EXPLANATION)
-                    .action(self.render_debug(cx))
-                    .render(cx)
-                    .into_any_element()
-            }
-            State::Failed(error) => {
-                Placeholder::new(IconName::SquareTerminal, "The shell did not start")
-                    .explanation(plain(error))
-                    .action(self.render_again(cx))
-                    .render(cx)
-                    .into_any_element()
-            }
+            State::Failed(_) if self.has_no_shell => explained(
+                IconName::SquareTerminal,
+                "The image has no shell",
+                DEBUG_EXPLANATION,
+            )
+            .content(empty_actions(self.render_debug(cx)))
+            .into_any_element(),
+            State::Failed(error) => explained(
+                IconName::SquareTerminal,
+                "The shell did not start",
+                plain(error),
+            )
+            .content(empty_actions(self.render_again(cx)))
+            .into_any_element(),
             State::Running => self.terminal.clone().into_any_element(),
             State::Ended => {
                 let button = if self.has_no_shell {

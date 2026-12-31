@@ -76,6 +76,7 @@ fn render_link(
         .and_then(|object| model.read(cx).resolve(object));
     let border = if is_broken { lamp(cx) } else { theme.border };
     let label = format!("Open {} {}", link.kind, link.name);
+    // GPUI Kit has no card. An object that the app cannot open is not a button.
     v_flex()
         .id(format!("chain-{row}-{index}"))
         .test_support()

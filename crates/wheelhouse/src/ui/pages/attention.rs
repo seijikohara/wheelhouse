@@ -13,7 +13,9 @@ use gpui_kit::{
     Window,
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _, StyledExt as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
+        collapsible::Collapsible,
         h_flex, v_flex,
     },
     div,
@@ -32,8 +34,8 @@ use crate::{
     ui::{
         broken_chain::broken_chain,
         elements::{
-            Placeholder, banner, caption, code, disclosure, interruption, plain, prose, reading,
-            scroll_area,
+            alert, caption, code, disclosure, empty_actions, explained, interruption, plain, prose,
+            reading, scroll_area,
         },
     },
 };
@@ -410,22 +412,23 @@ impl AttentionPage {
                         .line_height(relative(1.45)),
                 )
         });
-        let count = finding.evidence.len();
+        let title = format!("What the cluster reports ({})", finding.evidence.len());
         Some(
-            v_flex()
+            Collapsible::new()
+                .open(is_open)
                 .pl_5()
                 .gap_2()
                 .child(
-                    disclosure(("evidence", index), is_open, cx)
-                        .child(format!("What the cluster reports ({count})"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    disclosure(("evidence", index), is_open, title.clone(), title, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             if !this.open.remove(&key) {
                                 this.open.insert(key.clone());
                             }
                             cx.notify();
-                        })),
+                        }),
+                    ),
                 )
-                .child(v_flex().pl_6().gap_3().children(rows))
+                .content(v_flex().pl_6().gap_3().children(rows))
                 .into_any_element(),
         )
     }
@@ -450,21 +453,25 @@ impl Render for AttentionPage {
                 .outline()
                 .label("Reconnect")
                 .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx)));
-            Placeholder::new(IconName::Unplug, "The cluster does not answer")
-                .explanation(plain(error))
-                .action(reconnect)
-                .render(cx)
-                .into_any_element()
+            explained(
+                IconName::Unplug,
+                "The cluster does not answer",
+                plain(error),
+            )
+            .content(empty_actions(reconnect))
+            .into_any_element()
         } else if !model.insight().is_ready() {
             reading("Looking at the cluster…", cx).into_any_element()
         } else if items.is_empty() && error.is_some() {
-            Placeholder::new(IconName::Unplug, "No known problem")
-                .explanation(format!(
+            explained(
+                IconName::Unplug,
+                "No known problem",
+                format!(
                     "Wheelhouse found no problem in {place} before the interruption. New \
                      problems appear after the next contact."
-                ))
-                .render(cx)
-                .into_any_element()
+                ),
+            )
+            .into_any_element()
         } else if items.is_empty() {
             // A problem can be in an object that the app cannot read.
             let title = if unreadable.is_empty() {
@@ -472,12 +479,12 @@ impl Render for AttentionPage {
             } else {
                 "No known problem"
             };
-            Placeholder::new(IconName::ShipWheel, title)
-                .explanation(format!(
-                    "Wheelhouse found no problem in {place}, and watches for new ones."
-                ))
-                .render(cx)
-                .into_any_element()
+            explained(
+                IconName::ShipWheel,
+                title,
+                format!("Wheelhouse found no problem in {place}, and watches for new ones."),
+            )
+            .into_any_element()
         } else {
             let shown = items
                 .iter()
@@ -515,15 +522,9 @@ impl Render for AttentionPage {
                 "You have no permission to read the {}, so problems there stay hidden.",
                 unreadable.join(", ")
             );
-            div()
-                .id("unreadable-kinds")
-                .test_support()
-                .role(Role::Note)
-                .aria_label(text.clone())
-                .flex_none()
-                .px_6()
-                .pt_4()
-                .child(banner(IconName::Ban, cx.theme().muted_foreground, text, cx))
+            let id = "unreadable-kinds";
+            let note = alert(id, IconName::Ban, AlertVariant::Default, text);
+            div().flex_none().px_6().pt_4().child(note)
         });
         v_flex()
             .track_focus(&self.focus)
