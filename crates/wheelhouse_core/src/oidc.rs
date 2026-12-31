@@ -183,8 +183,7 @@ impl OidcUser {
         let config = self.context.read_config().await?;
         Settings::of(&config.auth_info).ok_or_else(|| Error::Context {
             context: self.context.name.clone(),
-            message: "the user has another kind of authentication. Select the context again"
-                .to_owned(),
+            message: "the user has another kind of authentication. Reconnect to use it".to_owned(),
         })
     }
 }

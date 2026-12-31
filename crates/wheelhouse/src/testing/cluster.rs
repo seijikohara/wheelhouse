@@ -142,11 +142,16 @@ impl InventedCluster {
 
     /// Ends the contact with the watches, such as during a problem of the network.
     pub fn interrupt(&self) {
-        let mut state = lock(&self.state);
-        state.interruption = Some(Error::Unreachable {
+        self.interrupt_with(Error::Unreachable {
             server: "https://192.168.4.10:6443".to_owned(),
             message: "the network is down".to_owned(),
         });
+    }
+
+    /// Ends the contact with the watches for a reason.
+    pub fn interrupt_with(&self, reason: Error) {
+        let mut state = lock(&self.state);
+        state.interruption = Some(reason);
         state.report();
     }
 

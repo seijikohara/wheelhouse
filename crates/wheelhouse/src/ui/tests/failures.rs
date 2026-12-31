@@ -401,6 +401,24 @@ fn a_context_with_another_server_needs_a_new_selection(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_reconnect_to_another_server_needs_a_new_selection(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    // The watches read the changed kubeconfig after a reconnect.
+    app.engine.move_context("staging", NEW_SERVER);
+    app.engine.staging.interrupt_with(server_changed());
+    app.wait(Duration::from_secs(2));
+    assert!(app.read(|model| model.api().is_none()));
+    let title = app.shown_in("placeholder-title");
+    assert_eq!(title, "staging leads to another server");
+    app.engine.staging.restore();
+    app.click("select-context");
+    app.click(("context", 0_usize));
+    assert!(app.read(|model| model.api().is_some()));
+    assert_eq!(app.servers().last().unwrap(), NEW_SERVER);
+}
+
+#[gpui_kit::test]
 fn a_helm_command_for_another_server_ends_the_connection(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("staging");

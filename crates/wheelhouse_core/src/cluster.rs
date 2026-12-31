@@ -111,9 +111,12 @@ impl Cluster {
         self.connection().protection.allow_until(end);
     }
 
-    /// Connects all watches and logs again, and signs the user in again. Call the
-    /// function if the user asks for another attempt, or if the network changed.
-    /// The crate calls it after a sleep of the computer.
+    /// Connects all watches and logs again, and signs the user in again with the present
+    /// kubeconfig. Call the function if the user asks for another attempt, or if the network
+    /// changed. The crate calls it after a sleep of the computer.
+    ///
+    /// All requests fail with [`Error::ServerChanged`] if the kubeconfig leads to another
+    /// server.
     pub fn reconnect(&self) {
         self.connection().renew();
     }

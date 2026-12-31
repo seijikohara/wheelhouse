@@ -291,7 +291,8 @@ impl ClusterModel {
         Error::NotPossible(format!("{name} is not connected. Connect again first"))
     }
 
-    /// Asks the cluster for all values again, and signs the user in again.
+    /// Asks the cluster for all values again, and signs the user in again with the present
+    /// kubeconfig.
     pub fn reconnect(&mut self, cx: &mut ViewContext<Self>) {
         match self.api() {
             Some(api) => api.reconnect(),
@@ -328,6 +329,15 @@ impl ClusterModel {
                         let is_open = this.update(cx, |this, cx| {
                             if let Some(watch) = this.watches.get_mut(&id) {
                                 watch.objects.apply(update);
+                                let moved = match watch.objects.state() {
+                                    WatchState::Interrupted(
+                                        error @ Error::ServerChanged { .. },
+                                    ) => Some(error.clone()),
+                                    _ => None,
+                                };
+                                if let Some(error) = moved {
+                                    return this.leave(error, cx);
+                                }
                                 this.interrupted_at = match this.interruption() {
                                     Some(_) => this.interrupted_at.or(Some(Timestamp::now())),
                                     None => None,

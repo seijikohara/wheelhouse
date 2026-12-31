@@ -62,6 +62,7 @@ To change your answer, open **System Settings** > **Privacy & Security** > **Loc
 | Remove an added file from the list | Click **Remove the file from Wheelhouse**. The file itself stays. |
 | Connect a tab from the last use | Select the tab, and click **Connect** |
 | Connect again after an interruption | Select **File** > **Reconnect** |
+| Use the changed credentials of a kubeconfig file | Select **File** > **Reconnect** |
 | Show the next or the previous cluster | Press <kbd>⌃Tab</kbd> or <kbd>⌃⇧Tab</kbd> |
 | Close a cluster | Click the cross on its tab. Its logs, shells, and forwarded ports end. |
 
@@ -622,6 +623,7 @@ A dialog or a page shows the text of an error. Part of the text comes from the c
 | **No clusters yet** | Add a kubeconfig file. If you use `KUBECONFIG`, set it in the configuration of your login shell. |
 | **… cannot be read** | Correct the kubeconfig file. The message names the line and the column of an error in the text. |
 | **The context … leads to … now** | The kubeconfig file changed after you selected the context. Click **Select the context again**, check the address, and connect again. |
+| **The kubeconfig turns off the check of the certificate** | Another server can then pretend to be the API server. To accept the risk, close the cluster, press <kbd>⌘R</kbd> on the page **Contexts**, and select the context again. |
 | **The program … is not installed** | Install the program. Make sure that your login shell finds it in its `PATH`. |
 | **… returned no credentials** | [Sign in](#sign-in-with-a-program) in a terminal, and click **Try again**. |
 | **`oidc` returned no credentials** | Sign in with the program that writes the kubeconfig file, and select **File** > **Reconnect**. |
