@@ -549,13 +549,19 @@ If you quit Wheelhouse during a change by Helm, the app waits for the end of `he
 
 ### Repair a release after an interrupted change
 
-A release can keep one of these states after a stop of Helm or after the end of the sign-in:
+A release can keep one of the following states after a stop of Helm or after the end of the sign-in:
 
 | State | Solution |
 | --- | --- |
 | `pending-upgrade` | Open the tab **History**, and click **Roll back…** next to the revision before the upgrade. Helm then accepts an upgrade again. |
 | `pending-rollback` | Click **Roll back…** next to the same revision again. Helm then accepts an upgrade again. |
 | `uninstalling` | Click **Uninstall…** again. Helm deletes the objects that are left. |
+
+The second uninstall can fail if the first one deleted an object that a hook of the chart needs. To delete the objects without the hooks, run the following command in a terminal:
+
+```sh
+helm uninstall <release> --namespace <namespace> --no-hooks
+```
 
 ### Upgrade a Helm release
 
