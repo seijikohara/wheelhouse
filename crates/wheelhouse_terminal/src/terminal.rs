@@ -10,13 +10,13 @@ use alacritty_terminal::{
 use gpui_kit::{
     Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hitbox,
     HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, ModifiersChangedEvent,
-    ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
+    ParentElement as _, Pixels, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, Window, canvas,
     component::{
         input::{Copy, Paste, SelectAll},
         scroll::Scrollbar,
     },
-    div, px, relative,
+    div, px, relative, rems,
 };
 
 use crate::{
@@ -44,8 +44,8 @@ const UPDATE_LIMIT: Duration = Duration::from_millis(150);
 const MAX_TITLE: usize = 256;
 /// The height of the message about the end of the program.
 const END_HEIGHT: Pixels = px(28.);
-/// The size of the messages of the view.
-const MESSAGE_SIZE: Pixels = px(11.5);
+/// The size of the messages of the view. The size follows the text size of the window.
+const MESSAGE_SIZE: Rems = rems(0.71875);
 
 /// A request of a terminal to its owner.
 #[derive(Clone, Debug, PartialEq)]
