@@ -2,6 +2,8 @@
 
 mod details;
 
+use std::collections::HashMap;
+
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollHandle,
@@ -244,10 +246,13 @@ impl ReleasesPage {
             .child(cell(UPDATED).justify_end().child("Updated"))
     }
 
+    /// Shows a release. `store` is the one that distinguishes it from another release with
+    /// the same name.
     fn render_row(
         &self,
         index: usize,
         release: &Release,
+        store: Option<&'static str>,
         now: Timestamp,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -259,7 +264,10 @@ impl ReleasesPage {
             .id(("release", index))
             .test_support()
             .role(Role::Row)
-            .aria_label(release.name.clone())
+            .aria_label(match store {
+                Some(store) => format!("{}, {store}", release.name),
+                None => release.name.clone(),
+            })
             .aria_selected(is_selected)
             .flex_none()
             .h(px(ROW_HEIGHT))
@@ -274,7 +282,12 @@ impl ReleasesPage {
                     this.hover(|this| this.bg(hover))
                 }
             })
-            .child(name_cell().child(text(release.name.clone())))
+            .child(
+                name_cell()
+                    .gap_2()
+                    .child(text(release.name.clone()))
+                    .children(store.map(|store| caption(store, cx).flex_none())),
+            )
             .children(self.has_namespaces(cx).then(|| {
                 cell(NAMESPACE)
                     .text_color(quiet)
@@ -344,10 +357,19 @@ impl ReleasesPage {
             }
             Loaded::Ready(Releases { releases, hidden }) => {
                 let now = Timestamp::now();
+                let place = |release: &Release| (release.namespace.clone(), release.name.clone());
+                let mut counts = HashMap::new();
+                for release in releases {
+                    *counts.entry(place(release)).or_insert(0) += 1;
+                }
                 let rows: Vec<_> = releases
                     .iter()
                     .enumerate()
-                    .map(|(index, release)| self.render_row(index, release, now, cx))
+                    .map(|(index, release)| {
+                        let is_twin = counts[&place(release)] > 1;
+                        let store = is_twin.then(|| store_name(release.store));
+                        self.render_row(index, release, store, now, cx)
+                    })
                     .collect();
                 let hidden = hidden.as_ref().map(|(store, error)| {
                     let text = hidden_text(*store, error);

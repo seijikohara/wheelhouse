@@ -491,6 +491,7 @@ The page shows at most 500 names and 40 lines of a value. It does not follow the
 Press <kbd>⌘6</kbd> to see the Helm releases in the selected namespaces.
 Wheelhouse reads them from the Secrets and the ConfigMaps of the cluster, so you need the permission to read both types.
 Without one of the permissions, a message above the list names the missing type.
+If both types contain a release with the same name, the list shows **Secrets** or **ConfigMaps** next to the name.
 The page does not follow the cluster. To update it, press <kbd>⌘R</kbd>.
 The state **Unreadable** means that the content of the Secret or ConfigMap is damaged or belongs to another release.
 Wheelhouse does not change such a release, or a release with such a revision. The details show the reason.
@@ -581,7 +582,7 @@ Wheelhouse stores its settings in `~/Library/Preferences/io.github.seijikohara.w
 - The text size, the settings of the logs, the time between two measurements, and the effect of <kbd>⌥</kbd> in a shell
 - The paths of the kubeconfig files that you added
 - For each context: its name, its server address, the protection, the color, the last connection, and the selected namespaces
-- For each Helm release that you upgraded or reviewed: its namespace, its name, and the location of its chart
+- For each Helm release that you upgraded or reviewed: its namespace, its name, the type of its storage, and the location of its chart
 - The open tabs, and the types that you keep at the top of the sidebar
 - The forwarded ports with the names of their objects
 - The size and the position of the window

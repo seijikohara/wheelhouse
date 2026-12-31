@@ -1171,7 +1171,7 @@ fn an_upgrade_shows_its_differences_first(cx: &mut TestAppContext) {
     let charts = app
         .cx
         .update(|cx| Settings::get(cx).contexts[&id].charts.clone());
-    assert_eq!(charts["shop/search"], "https://charts.example.com");
+    assert_eq!(charts["secret/shop/search"], "https://charts.example.com");
 }
 
 #[gpui_kit::test]
@@ -1305,6 +1305,34 @@ fn the_releases_of_both_stores_are_in_the_list(cx: &mut TestAppContext) {
     let (shown, hidden) = open(Some("ConfigMap"), cx);
     assert_eq!(shown, ["ledger", "edge-proxy", "orders-db", "search"]);
     assert!(hidden.unwrap().contains("in ConfigMaps"));
+}
+
+#[gpui_kit::test]
+fn the_releases_with_one_name_are_separate(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.engine.staging.copy_release("search");
+    // The last row is the release in the ConfigMaps.
+    app.open_upgrade("https://charts.example.com");
+    let shown = [0_usize, 1, 2, 3].map(|index| app.shown_in(("release", index)));
+    assert_eq!(
+        shown,
+        [
+            "edge-proxy",
+            "orders-db",
+            "search, Secrets",
+            "search, ConfigMaps"
+        ]
+    );
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    let id = app.context("staging").id();
+    let charts = app
+        .cx
+        .update(|cx| Settings::get(cx).contexts[&id].charts.clone());
+    let keys: Vec<&str> = charts.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["configmap/shop/search"]);
 }
 
 #[gpui_kit::test]

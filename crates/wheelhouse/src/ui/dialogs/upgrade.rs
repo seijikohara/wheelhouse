@@ -55,9 +55,13 @@ pub struct UpgradeDialog {
     dialog: Option<DialogId>,
 }
 
-/// Returns the name of a release in the settings of its context.
+/// Returns the name of a release in the settings of its context. Both stores can contain a
+/// release with the same name.
 fn settings_key(release: &Release) -> String {
-    format!("{}/{}", release.namespace, release.name)
+    let Release {
+        namespace, name, ..
+    } = release;
+    format!("{}/{namespace}/{name}", release.store.driver())
 }
 
 /// Asks for the chart and the values, and then shows the changes.

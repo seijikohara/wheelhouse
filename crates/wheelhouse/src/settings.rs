@@ -75,8 +75,8 @@ pub struct ContextValues {
     pub used_at: Option<i64>,
     /// The namespaces of the last use. An empty list means all namespaces.
     pub namespaces: Option<Vec<String>>,
-    /// The locations of the charts by the namespace and the name of the release, such as
-    /// `shop/web`. No release contains the location of its chart.
+    /// The locations of the charts by the storage, the namespace, and the name of the
+    /// release, such as `secret/shop/web`. No release contains the location of its chart.
     pub charts: BTreeMap<String, String>,
 }
 

@@ -47,6 +47,8 @@ struct State {
     has_local_data: bool,
     /// The revisions of Helm releases whose secrets have a wrong content.
     damaged_releases: Vec<(&'static str, u32)>,
+    /// The names of the releases that both stores contain.
+    copied_releases: Vec<&'static str>,
     /// The errors of the next changes by the text of the call.
     failures: HashMap<String, Error>,
     /// The answers to the checks of a deletion or of an eviction by the name of the object.
@@ -91,6 +93,11 @@ impl InventedCluster {
     /// Returns the calls that changed something or started a program.
     pub fn calls(&self) -> Vec<String> {
         lock(&self.state).calls.clone()
+    }
+
+    /// Adds a release with the same name to the other store.
+    pub fn copy_release(&self, name: &'static str) {
+        lock(&self.state).copied_releases.push(name);
     }
 
     /// Returns the upgrades that Helm performed.
@@ -898,7 +905,16 @@ impl Api for InventedCluster {
         let check = |kind, plural| {
             lock(&self.state).check(&ResourceType::namespaced("", "v1", kind, plural))
         };
-        let mut releases = self.check_releases(super::helm::releases(namespaces));
+        let copied = lock(&self.state).copied_releases.clone();
+        let releases = super::helm::releases(namespaces).into_iter();
+        let releases = releases.flat_map(|release| {
+            let copy = copied.contains(&&*release.name).then(|| Release {
+                store: ReleaseStore::ConfigMaps,
+                ..release.clone()
+            });
+            [release].into_iter().chain(copy)
+        });
+        let mut releases = self.check_releases(releases.collect());
         let hidden = match (check("Secret", "secrets"), check("ConfigMap", "configmaps")) {
             (Ok(()), Ok(())) => None,
             (Err(error), Ok(())) => Some((ReleaseStore::Secrets, error)),
