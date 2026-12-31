@@ -20,14 +20,33 @@ use crate::{Control, Error, ShellEnvironment, error::ProgramMessage};
 /// The longest message of a program that the crate keeps, in bytes. The end of a
 /// message explains the failure.
 const LONGEST_MESSAGE: usize = 4000;
+/// Replaces a secret in the message of a program.
+const HIDDEN_SECRET: &str = "<hidden>";
 
 /// A program that ended.
 pub(crate) struct Finished {
     pub status: ExitStatus,
     /// The standard output. It can contain credentials.
     pub output: Vec<u8>,
-    /// The standard error.
-    pub message: ProgramMessage,
+    /// The standard error. It can contain credentials.
+    errors: Vec<u8>,
+}
+
+impl Finished {
+    /// Returns the end of the standard error for the user, without a secret of the caller.
+    pub fn message(&self, secret: Option<&str>) -> ProgramMessage {
+        let text = String::from_utf8_lossy(&self.errors);
+        // The limit can cut the secret, and the rest of it would then stay visible.
+        let text = match secret {
+            Some(secret) => text.replace(secret, HIDDEN_SECRET),
+            None => text.into_owned(),
+        };
+        let start = text.ceil_char_boundary(text.len().saturating_sub(LONGEST_MESSAGE));
+        ProgramMessage(match text[start..].trim() {
+            "" => format!("The program ended with {}", self.status),
+            text => text.to_owned(),
+        })
+    }
 }
 
 /// Runs a program without a terminal, and waits until it ends. The program ends
@@ -118,22 +137,22 @@ impl Running {
                 result => result,
             }
         };
-        let (mut output, mut message) = (Vec::new(), Vec::new());
-        let (input_result, output_result, message_result, status) = tokio::join!(
+        let (mut output, mut errors) = (Vec::new(), Vec::new());
+        let (input_result, output_result, errors_result, status) = tokio::join!(
             write,
             stdout.read_to_end(&mut output),
-            stderr.read_to_end(&mut message),
+            stderr.read_to_end(&mut errors),
             self.child.wait(),
         );
         input_result?;
         output_result?;
-        message_result?;
+        errors_result?;
         let status = status?;
         self.group.0 = None;
         Ok(Finished {
             status,
             output,
-            message: ProgramMessage(explain(&message, status)),
+            errors,
         })
     }
 
@@ -206,22 +225,52 @@ fn signal_group(id: u32, signal: &str) {
     }
 }
 
-/// Returns the end of the messages of a program.
-fn explain(message: &[u8], status: ExitStatus) -> String {
-    let start = message.len().saturating_sub(LONGEST_MESSAGE);
-    let text = String::from_utf8_lossy(&message[start..]);
-    match text.trim() {
-        "" => format!("The program ended with {status}"),
-        text => text.to_owned(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{fs, os::unix::fs::PermissionsExt as _, thread, time::Instant};
+    use std::{
+        fs,
+        os::unix::{fs::PermissionsExt as _, process::ExitStatusExt as _},
+        thread,
+        time::Instant,
+    };
 
     use super::*;
     use crate::testing::{environment, eventually};
+
+    #[test]
+    fn a_long_message_contains_no_part_of_a_secret() {
+        const SECRET: &str = "0123456789";
+        let message = |errors: String, secret: Option<&str>| {
+            let finished = Finished {
+                status: ExitStatus::from_raw(1 << 8),
+                output: Vec::new(),
+                errors: errors.into_bytes(),
+            };
+            finished.message(secret).0
+        };
+        // The limit can cut the secret at each place.
+        for rest in LONGEST_MESSAGE - SECRET.len()..=LONGEST_MESSAGE {
+            let text = message(format!("{SECRET}{}", "-".repeat(rest)), Some(SECRET));
+            assert!(text.len() <= LONGEST_MESSAGE, "{rest}");
+            assert!(
+                !text.contains(|letter: char| letter.is_ascii_digit()),
+                "{rest}"
+            );
+        }
+        assert_eq!(
+            message(format!("{SECRET} expired\n"), Some(SECRET)),
+            "<hidden> expired"
+        );
+        // The limit can cut a character with two bytes.
+        let text = message(format!("a{}", "\u{e9}".repeat(LONGEST_MESSAGE)), None);
+        assert_eq!(text, "\u{e9}".repeat(LONGEST_MESSAGE / 2));
+        let text = message(format!("{}a", "\u{e9}".repeat(LONGEST_MESSAGE)), None);
+        assert_eq!(text.len(), LONGEST_MESSAGE - 1);
+        assert_eq!(
+            message(" \n".to_owned(), None),
+            "The program ended with exit status: 1"
+        );
+    }
 
     #[test]
     fn a_program_that_ignores_the_signal_ends_after_the_time() {

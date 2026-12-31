@@ -15,8 +15,6 @@ const LONGEST_EXCERPT: usize = 300;
 const LONG_PAUSE: Duration = Duration::from_secs(120);
 /// The cause of the Kubernetes API for a field that belongs to another manager.
 const CAUSE_FIELD_MANAGER: &str = "FieldManagerConflict";
-/// Replaces a secret in the message of a program.
-const HIDDEN_SECRET: &str = "<hidden>";
 
 /// Explains why a function of this crate failed. The text describes the problem
 /// first and the solution second.
@@ -209,11 +207,6 @@ impl ProgramMessage {
     /// Returns the text for the user.
     pub fn as_str(&self) -> &str {
         &self.0
-    }
-
-    /// Hides a secret in the text.
-    pub(crate) fn without(self, secret: &str) -> Self {
-        Self(self.0.replace(secret, HIDDEN_SECRET))
     }
 }
 

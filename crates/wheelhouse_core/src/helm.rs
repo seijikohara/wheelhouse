@@ -569,13 +569,9 @@ impl Program<'_> {
         if finished.status.success() {
             return Ok(finished.output);
         }
-        let message = match &self.token {
-            Some(token) => finished.message.without(token),
-            None => finished.message,
-        };
         Err(Error::Command {
             command: format!("{PROGRAM} {}", self.arguments.join(" ")),
-            message,
+            message: finished.message(self.token.as_deref()),
         })
     }
 }

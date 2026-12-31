@@ -148,7 +148,7 @@ impl CredentialProgram {
         if !finished.status.success() {
             return Err(Error::Authentication {
                 program: self.program.clone(),
-                message: finished.message,
+                message: finished.message(None),
             });
         }
         // The parser can quote the output in its error, so the error stays here.
