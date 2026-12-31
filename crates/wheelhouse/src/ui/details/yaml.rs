@@ -128,7 +128,7 @@ impl YamlView {
         self.problem = None;
         cx.notify();
         let edited = match Object::parse_manifest(&text) {
-            Ok(objects) if objects.len() == 1 => restore_values(&objects[0], &self.object),
+            Ok(objects) if objects.len() == 1 => restore_values(&objects[0], Some(&self.object)),
             Ok(_) => {
                 self.problem = Some("The text must describe exactly one object.".to_owned());
                 return;

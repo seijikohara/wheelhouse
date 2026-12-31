@@ -145,14 +145,11 @@ fn show(
 }
 
 /// Returns an object with the values that the text hides.
-fn with_values(object: Object, originals: &[Object]) -> Object {
+fn with_values(object: &Object, originals: &[Object]) -> Object {
     let original = originals
         .iter()
         .find(|original| original.kind() == object.kind() && original.key() == object.key());
-    original.map_or_else(
-        || object.clone(),
-        |original| restore_values(&object, original),
-    )
+    restore_values(object, original)
 }
 
 impl ManifestDialog {
@@ -198,7 +195,7 @@ impl ManifestDialog {
         let objects = Object::parse_manifest(&text).map(|objects| {
             let originals = &this.read(cx).originals;
             objects
-                .into_iter()
+                .iter()
                 .map(|object| with_values(object, originals))
                 .collect::<Vec<_>>()
         });

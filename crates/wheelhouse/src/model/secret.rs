@@ -1,6 +1,6 @@
 //! Keeps the values of secrets away from the screen.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 use wheelhouse_core::Object;
 
 /// The text in the place of each value of a secret.
@@ -8,9 +8,17 @@ pub const HIDDEN: &str = "(hidden)";
 /// The text in the place of a value that a change replaces.
 const NEW: &str = "(hidden, a new value)";
 /// `kubectl apply` writes the whole object into this annotation.
-const LAST_APPLIED: &str =
-    "/metadata/annotations/kubectl.kubernetes.io~1last-applied-configuration";
+const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
 const PARTS: [&str; 2] = ["data", "stringData"];
+
+fn annotations(json: &mut Value) -> Option<&mut Map<String, Value>> {
+    json.pointer_mut("/metadata/annotations")?.as_object_mut()
+}
+
+/// Returns the copy of the object that `kubectl apply` wrote.
+fn last_applied(object: &Object) -> Option<&Value> {
+    object.json()["metadata"]["annotations"].get(LAST_APPLIED)
+}
 
 /// Returns the JSON without the values of a secret. `earlier` is the content before a
 /// change, whose replaced values have another text.
@@ -27,7 +35,7 @@ fn hide(object: &Object, earlier: Option<&Object>) -> Value {
             *value = if is_new { NEW } else { HIDDEN }.into();
         }
     }
-    if let Some(copy) = json.pointer_mut(LAST_APPLIED) {
+    if let Some(copy) = annotations(&mut json).and_then(|all| all.get_mut(LAST_APPLIED)) {
         *copy = HIDDEN.into();
     }
     json
@@ -60,26 +68,30 @@ pub fn comparable_yaml(object: &Object, earlier: Option<&Object>) -> String {
 
 /// Returns an edited object with the values that the user did not see. A value whose key the
 /// original does not have in the same part stays hidden, and [`has_hidden_values`] finds it.
-pub fn restore_values(edited: &Object, original: &Object) -> Object {
-    if original.kind() != "Secret" {
+/// The copy of `kubectl apply` is not necessary, so the function removes an unknown one.
+pub fn restore_values(edited: &Object, original: Option<&Object>) -> Object {
+    if edited.kind() != "Secret" {
         return edited.clone();
     }
     let mut json = edited.json().clone();
     for part in PARTS {
         let values = json.get_mut(part).and_then(Value::as_object_mut);
         for (key, value) in values.into_iter().flatten() {
-            let known = original.json()[part].get(key);
+            let known = original.and_then(|original| original.json()[part].get(key));
             if let Some(known) = known.filter(|_| value == HIDDEN) {
                 *value = known.clone();
             }
         }
     }
-    if let (Some(copy), Some(old)) = (
-        json.pointer_mut(LAST_APPLIED),
-        original.json().pointer(LAST_APPLIED),
-    ) && copy == HIDDEN
+    if let Some(annotations) = annotations(&mut json)
+        && annotations
+            .get(LAST_APPLIED)
+            .is_some_and(|copy| copy == HIDDEN)
     {
-        *copy = old.clone();
+        match original.and_then(last_applied) {
+            Some(copy) => annotations.insert(LAST_APPLIED.to_owned(), copy.clone()),
+            None => annotations.remove(LAST_APPLIED),
+        };
     }
     // The object keeps its name, so it stays valid.
     Object::new(json).unwrap_or_else(|_| edited.clone())
@@ -137,14 +149,33 @@ mod tests {
         let secret = object("Secret", VALUE);
         let text = readable_yaml(&secret).replace("name: api", "name: api\n  labels:\n    a: b");
         let edited = Object::parse_manifest(&text).unwrap().remove(0);
-        let restored = restore_values(&edited, &secret);
+        let restored = restore_values(&edited, Some(&secret));
         assert_eq!(restored.json()["data"]["token"], VALUE);
         assert!(has_hidden_values(&edited) && !has_hidden_values(&restored));
         assert_eq!(restored.json()["metadata"]["labels"]["a"], "b");
-        assert_eq!(
-            restored.json().pointer(LAST_APPLIED),
-            secret.json().pointer(LAST_APPLIED)
-        );
+        assert_eq!(last_applied(&restored), last_applied(&secret));
+    }
+
+    #[test]
+    fn an_object_loses_an_unknown_copy_of_kubectl() {
+        let text = readable_yaml(&object("Secret", VALUE));
+        let text = text.replace("name: api", "name: other");
+        let edited = Object::parse_manifest(&text).unwrap().remove(0);
+        assert_eq!(last_applied(&edited), Some(&json!(HIDDEN)));
+        let new = Object::new(json!({
+            "apiVersion": "v1",
+            "kind": "Secret",
+            "metadata": {"name": "other"},
+        }));
+        for original in [None, Some(&new.unwrap())] {
+            let restored = restore_values(&edited, original);
+            assert_eq!(last_applied(&restored), None);
+            assert!(has_hidden_values(&restored));
+        }
+        // The text is a usual value in another object.
+        let text = text.replace("kind: Secret", "kind: ConfigMap");
+        let other = Object::parse_manifest(&text).unwrap().remove(0);
+        assert_eq!(restore_values(&other, None), other);
     }
 
     #[test]
@@ -154,7 +185,7 @@ mod tests {
         // A value of `data` is in base64, and one of `stringData` is not.
         for (known, unknown) in [("token:", "password:"), ("\ndata:", "\nstringData:")] {
             let edited = Object::parse_manifest(&text.replace(known, unknown)).unwrap();
-            let restored = restore_values(&edited[0], &secret);
+            let restored = restore_values(&edited[0], Some(&secret));
             assert!(has_hidden_values(&restored), "{unknown}");
             assert!(!restored.json().to_string().contains("null"), "{unknown}");
         }
