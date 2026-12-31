@@ -87,8 +87,7 @@ pub(crate) enum Life {
     Request,
     /// The token lasts at least for the time.
     AtLeast(SignedDuration),
-    /// The provider gives a new token, so its life is as long as possible. After a failure
-    /// of the renewal, the caller gets the present token until its end.
+    /// The provider gives a new token, so its life is as long as possible.
     Longest,
 }
 
@@ -216,11 +215,12 @@ impl OidcUser {
 
 impl Settings {
     /// Returns a token for a time, and renews it before if necessary. The provider decides the
-    /// life of a new token, so it can be shorter.
+    /// life of a new token, so it can be shorter. For more than one request, a failure of the
+    /// renewal returns the present token until its end.
     ///
     /// All connections of the user share the tokens until the kubeconfig contains another
     /// refresh token.
-    pub async fn token(self, life: Life) -> Result<IdToken, Error> {
+    pub async fn token(&self, life: Life) -> Result<IdToken, Error> {
         let known = self.id_token()?;
         let Some(key) = self.key() else {
             // Nothing can replace the token, so its rest must be sufficient.
@@ -234,7 +234,7 @@ impl Settings {
                 ))),
             };
         };
-        Session::of(key).token(self, known, life).await
+        Session::of(key).token(self.clone(), known, life).await
     }
 }
 
@@ -285,7 +285,9 @@ impl Session {
         };
         let result = renewal.await;
         match (life, newest) {
-            (Life::Longest, Some(token)) if token.lasts(SignedDuration::ZERO) => {
+            (Life::AtLeast(_) | Life::Longest, Some(token))
+                if token.lasts(SignedDuration::ZERO) =>
+            {
                 result.or_else(|error| {
                     log::warn!(
                         "The present token stays in use, because its renewal failed: {error}"
@@ -964,6 +966,63 @@ mod tests {
             assert_eq!(read(&cluster, &server).as_ref(), Ok(&present));
             assert_eq!(provider.requests(), 1);
         }
+
+        // The rest of the token does not belong to another user.
+        user["auth-provider"]["config"]["id-token"] = json!(token("other", 1));
+        user["auth-provider"]["config"]["refresh-token"] = json!("refresh-other");
+        write_context(server.folder.path(), &server.address, &user);
+        let error = read(&cluster, &server).unwrap_err();
+        assert!(error.is_temporary(), "{error:?}");
+        assert_eq!(read(&cluster, &server), Err(error));
+        assert_eq!(provider.requests(), 2);
+    }
+
+    #[test]
+    fn the_next_request_belongs_to_the_user_in_the_kubeconfig() {
+        let Some(folder) = certificates("the_next_request_belongs_to_the_user_in_the_kubeconfig")
+        else {
+            return;
+        };
+        let provider = start_provider(&folder, FOREVER);
+        let server = start_server();
+        let user = |name: &str| {
+            let mut user = user(&provider, &format!("refresh-{name}"));
+            user["auth-provider"]["config"]["id-token"] = json!(token(name, FOREVER));
+            user
+        };
+        let cluster = server.connect_as(&user("alice"));
+        assert_eq!(read(&cluster, &server), Ok(token("alice", FOREVER)));
+        write_context(server.folder.path(), &server.address, &user("bob"));
+        assert_eq!(read(&cluster, &server), Ok(token("bob", FOREVER)));
+        // Another program writes the file at the moment.
+        let kubeconfig = server.folder.path().join("kubeconfig.json");
+        fs::write(&kubeconfig, "{").unwrap();
+        assert_eq!(read(&cluster, &server), Ok(token("bob", FOREVER)));
+        assert_eq!(provider.requests(), 0);
+    }
+
+    #[test]
+    fn a_review_uses_the_present_token_if_the_renewal_fails() {
+        let Some(folder) = certificates("a_review_uses_the_present_token_if_the_renewal_fails")
+        else {
+            return;
+        };
+        let end = Timestamp::now().as_second() + 240;
+        let provider = start_provider(&folder, end);
+        let server = start_server();
+        let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        let renew = || {
+            let life = Life::AtLeast(SignedDuration::from_mins(5));
+            let connection = &cluster.engine.connection;
+            let work = connection.program_token(life);
+            cluster.run(&Control::default(), work)
+        };
+        *provider.failure.lock().unwrap() = Some((503, "90"));
+        let present = renew().unwrap().unwrap();
+        assert_eq!(present.text, token("1", end));
+        *provider.failure.lock().unwrap() = None;
+        assert_eq!(renew().unwrap().unwrap().text, token("2", FOREVER));
+        assert_eq!(provider.requests(), 3);
     }
 
     #[test]

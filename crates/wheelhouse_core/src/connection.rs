@@ -98,21 +98,6 @@ struct State {
     sign_ins: u64,
 }
 
-impl State {
-    /// Returns the present credentials until their end if their renewal failed for a short
-    /// time. The renewal starts before the end, so the credentials can be valid.
-    fn rest(&self, error: &Error) -> Result<Ready, Error> {
-        let present = self.ready.as_ref().filter(|ready| {
-            let lifetime = ready.lifetime;
-            lifetime.is_some_and(|lifetime| lifetime.expires_at > Timestamp::now())
-        });
-        match present {
-            Some(ready) if error.is_temporary() => Ok(ready.clone()),
-            _ => Err(error.clone()),
-        }
-    }
-}
-
 /// The settings of the kubeconfig for the connection and the user.
 struct Login {
     /// The settings without the credentials of the program.
@@ -160,6 +145,32 @@ struct Ready {
     lifetime: Option<Lifetime>,
     /// Whether a program can return other credentials after a rejection.
     can_repeat: bool,
+    /// The settings of a user with a token of an identity provider.
+    user: Option<Settings>,
+}
+
+impl Ready {
+    /// Returns whether the credentials belong to the present user of the kubeconfig. Another
+    /// program can write the file at the same time, so an unreadable file changes nothing.
+    fn belongs_to(&self, user: Option<&Result<Settings, Error>>) -> bool {
+        match user {
+            Some(Ok(user)) => self.user.as_ref() == Some(user),
+            Some(Err(_)) | None => true,
+        }
+    }
+
+    /// Returns the credentials until their end if their renewal failed for a short time. The
+    /// renewal starts before the end, so the credentials can be valid.
+    fn after(present: Option<Self>, error: &Error) -> Result<Self, Error> {
+        let present = present.filter(|ready| {
+            let lifetime = ready.lifetime;
+            lifetime.is_some_and(|lifetime| lifetime.expires_at > Timestamp::now())
+        });
+        match present {
+            Some(ready) if error.is_temporary() => Ok(ready),
+            _ => Err(error.clone()),
+        }
+    }
 }
 
 /// The reason for a pause before the next sign-in.
@@ -232,21 +243,24 @@ impl Connection {
         // The lock lets parallel requests share one sign-in.
         let mut state = self.state.lock().await;
         let login = self.login(&mut state).await?;
-        if let Some(ready) = &state.ready
-            && !ready.lifetime.is_some_and(Lifetime::is_ending)
-        {
-            return Ok(ready.clone());
-        }
+        // The user can sign in as another person at any time.
         let user = match &login.oidc {
             Some(user) => Some(user.settings().await),
             None => None,
         };
+        let present = state.ready.clone();
+        let present = present.filter(|ready| ready.belongs_to(user.as_ref()));
+        if let Some(ready) = &present
+            && !ready.lifetime.is_some_and(Lifetime::is_ending)
+        {
+            return Ok(ready.clone());
+        }
         if let Some(failure) = &state.failure {
             if failure.user != user {
                 // The user signed in with another program, so the old failure has no meaning.
                 self.failures.store(0, Ordering::Relaxed);
             } else if Instant::now() < failure.until {
-                return state.rest(&failure.error);
+                return Ready::after(present, &failure.error);
             }
         }
         state.sign_ins += 1;
@@ -264,7 +278,7 @@ impl Connection {
                     user,
                     until: Instant::now() + pause.min(LONGEST_SIGN_IN_PAUSE),
                 });
-                state.rest(&error)
+                Ready::after(present, &error)
             }
         }
     }
@@ -284,8 +298,9 @@ impl Connection {
             lifetime = credentials.lifetime;
             credentials.add_to(&mut config.auth_info);
         }
-        if let Some(user) = user {
-            let token = user?.token(Life::Request).await?;
+        let user = user.transpose()?;
+        if let Some(user) = &user {
+            let token = user.token(Life::Request).await?;
             lifetime = Some(token.lifetime);
             config.auth_info.token = Some(token.text.into());
         }
@@ -295,6 +310,7 @@ impl Connection {
             id,
             lifetime,
             can_repeat: login.program.is_some(),
+            user,
         })
     }
 
