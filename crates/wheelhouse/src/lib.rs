@@ -29,7 +29,7 @@ use wheelhouse_macos::WindowFrame;
 use crate::{assets::Assets, engine::Terminal, quit::QuitQuestion, settings::Settings, ui::Shell};
 
 const WINDOW_SIZE: Size<Pixels> = size(px(1_440.), px(900.));
-const MIN_WINDOW_SIZE: Size<Pixels> = size(px(1_080.), px(640.));
+pub const MIN_WINDOW_SIZE: Size<Pixels> = size(px(1_080.), px(640.));
 /// The distance of the window buttons from the corner. The buttons are in the
 /// middle of the title bar.
 const WINDOW_BUTTONS: (f32, f32) = (16., 17.);

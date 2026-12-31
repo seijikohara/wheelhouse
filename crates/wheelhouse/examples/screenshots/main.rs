@@ -10,7 +10,7 @@
 //!
 //! A name after the folder renders only the scenes whose names contain it. With
 //! `--all`, the example also renders the states that the documentation does not
-//! show.
+//! show. With `--small`, the window has its smallest size.
 
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc, time::Duration};
 
@@ -24,8 +24,9 @@ use image::{
     DynamicImage, RgbaImage,
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
+use jiff::{SignedDuration, Timestamp};
 use wheelhouse::{
-    actions,
+    MIN_WINDOW_SIZE, actions,
     assets::Assets,
     engine::{Api as _, Engine as _},
     model::{ClusterModel, Destination, DetailTab},
@@ -65,6 +66,15 @@ fn open_upgrade(scene: &mut Scene) -> Result<()> {
 const MANIFEST: usize = 2;
 const HISTORY: usize = 3;
 
+/// Asks for a rollback of a release.
+fn ask_to_roll_back(scene: &mut Scene) -> Result<()> {
+    scene.open("staging")?;
+    scene.press("cmd-6 end")?;
+    scene.click(HISTORY)?;
+    scene.click(("changes", 3_u32))?;
+    scene.click(("roll-back", 3_u32))
+}
+
 /// Changes the window before the picture.
 type Act = fn(&mut Scene<'_>) -> Result<()>;
 
@@ -74,6 +84,8 @@ struct Scene<'a> {
     window: AnyWindowHandle,
     shell: Entity<Shell>,
     engine: Arc<InventedEngine>,
+    /// Whether the work in the background waits, so a change does not end.
+    holds_work: bool,
 }
 
 impl Scene<'_> {
@@ -152,7 +164,9 @@ impl Scene<'_> {
             window.draw(cx).clear(cx);
             act(window, cx);
         })?;
-        self.cx.run_until_parked();
+        if !self.holds_work {
+            self.cx.run_until_parked();
+        }
         Ok(())
     }
 }
@@ -379,6 +393,39 @@ const OTHER: &[(&str, Act)] = &[
         scene.wait(Duration::from_secs(1));
         Ok(())
     }),
+    ("other-stop-rollback", |scene| {
+        ask_to_roll_back(scene)?;
+        scene.holds_work = true;
+        scene.click("perform")?;
+        scene.click("cancel-change")
+    }),
+    ("other-stop-uninstall", |scene| {
+        scene.open("staging")?;
+        scene.press("cmd-6 end")?;
+        scene.click("uninstall")?;
+        scene.holds_work = true;
+        scene.click("perform")?;
+        scene.click("cancel-change")
+    }),
+    ("other-quit-rollback", |scene| {
+        ask_to_roll_back(scene)?;
+        scene.holds_work = true;
+        scene.click("perform")?;
+        let shell = scene.shell.clone();
+        scene.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.can_close(window, cx);
+            });
+        })
+    }),
+    ("other-sign-in-end", |scene| {
+        let end = Timestamp::now() + SignedDuration::from_mins(10);
+        scene.engine.staging.end_sign_in_at(end);
+        ask_to_roll_back(scene)?;
+        scene.click("perform")?;
+        scene.wait(Duration::from_secs(1));
+        Ok(())
+    }),
     ("other-releases-hidden", |scene| {
         scene.engine.staging.forbid("ConfigMap");
         scene.open("staging")?;
@@ -429,7 +476,13 @@ fn main() -> Result<()> {
     let folder = arguments.next().context("Pass the folder for the images")?;
     let (options, names): (Vec<_>, Vec<_>) =
         arguments.partition(|argument| argument.starts_with("--"));
-    let has_all = options.iter().any(|option| option == "--all");
+    let has = |name: &str| options.iter().any(|option| option == name);
+    let has_all = has("--all");
+    let size = if has("--small") {
+        MIN_WINDOW_SIZE
+    } else {
+        WINDOW
+    };
 
     // SAFETY: the program has no other threads yet.
     unsafe { std::env::set_var("HOME", HOME) };
@@ -448,8 +501,8 @@ fn main() -> Result<()> {
             ("dark", WindowAppearance::Dark),
         ] {
             let name = format!("{name}-{suffix}");
-            let image =
-                render(appearance, *act).with_context(|| format!("Failed to render {name}"))?;
+            let image = render(appearance, size, *act)
+                .with_context(|| format!("Failed to render {name}"))?;
             save(Path::new(&folder), &name, image)?;
             count += 1;
         }
@@ -459,7 +512,7 @@ fn main() -> Result<()> {
 }
 
 /// Opens the window, performs the steps, and returns the image.
-fn render(appearance: WindowAppearance, act: Act) -> Result<RgbaImage> {
+fn render(appearance: WindowAppearance, size: Size<Pixels>, act: Act) -> Result<RgbaImage> {
     let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
         gpui_kit::platform::current_headless_renderer()
@@ -474,7 +527,7 @@ fn render(appearance: WindowAppearance, act: Act) -> Result<RgbaImage> {
     });
     let engine = Arc::new(InventedEngine::default());
     let mut shell = None;
-    let window = cx.open_window(WINDOW, |window, cx| {
+    let window = cx.open_window(size, |window, cx| {
         let view = cx.new(|cx| Shell::new(engine.clone(), window, cx));
         shell = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
@@ -487,6 +540,7 @@ fn render(appearance: WindowAppearance, act: Act) -> Result<RgbaImage> {
         window: window.into(),
         shell: shell.context("The window has a content")?,
         engine: engine.clone(),
+        holds_work: false,
     };
     act(&mut scene)?;
     // A part of the layout needs the size from the previous drawing.
