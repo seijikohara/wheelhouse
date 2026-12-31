@@ -11,14 +11,16 @@ mod tabs;
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, MouseButton, Role,
-    TestAppContext, VisualTestContext, Window,
+    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, InputEvent as _,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Role, TestAppContext,
+    VisualTestContext, Window,
     base::Root,
     point, px, size,
     test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use wheelhouse_core::{
-    Context as ClusterContext, Error, Namespaces, Notice, Object, ObjectRef, Owner, ResourceType,
+    Context as ClusterContext, Control, Error, Namespaces, Notice, Object, ObjectRef, Owner,
+    Releases, ResourceType,
 };
 use wheelhouse_insight::Side;
 
@@ -253,6 +255,31 @@ impl<'a> TestApp<'a> {
     fn show(&mut self, destination: Destination) {
         self.model(|model, cx| model.show(destination, cx));
     }
+}
+
+/// Clicks a place while the window does not draw. The kit draws before and after each event.
+fn click_without_drawing(
+    position: Point<Pixels>,
+    button: MouseButton,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let modifiers = window.modifiers();
+    let down = MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    let up = MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+    };
+    window.dispatch_event(down.to_platform_input(), cx);
+    window.dispatch_event(up.to_platform_input(), cx);
 }
 
 #[gpui_kit::test]
@@ -1414,6 +1441,43 @@ fn the_releases_with_one_name_are_separate(cx: &mut TestAppContext) {
         .update(|cx| Settings::get(cx).contexts[&id].charts.clone());
     let keys: Vec<&str> = charts.keys().map(String::as_str).collect();
     assert_eq!(keys, ["configmap/shop/search"]);
+}
+
+#[gpui_kit::test]
+fn a_click_before_the_drawing_of_the_releases_shows_the_visible_release(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.press("cmd-6");
+    let shown = [0, 1, 2].map(|index| app.release_name(index));
+    assert_eq!(shown, ["edge-proxy", "orders-db", "search"]);
+    let page = app
+        .cluster()
+        .read_with(app.cx, |cluster, _| cluster.releases().unwrap().clone());
+    let mut releases = app.read(|model| {
+        let api = model.api().unwrap();
+        api.releases(model.namespaces(), &Control::default())
+            .unwrap()
+    });
+    releases
+        .releases
+        .retain(|release| release.name != "edge-proxy");
+    app.act(|window, cx| {
+        window.render_frame(cx);
+        let position = window.find(("release", 1_usize)).bounds().center();
+        page.update(cx, |page, cx| page.receive(Ok(releases), cx));
+        click_without_drawing(position, MouseButton::Left, window, cx);
+    });
+    let details = page.read_with(app.cx, |page, cx| page.shown_release(cx));
+    assert_eq!(details.as_deref(), Some("orders-db"));
+    assert_eq!(app.release_name(0), "orders-db");
+    // The open details follow the next reading.
+    app.press("down");
+    let details = page.read_with(app.cx, |page, cx| page.shown_release(cx));
+    assert_eq!(details.as_deref(), Some("search"));
+    page.update(app.cx, |page, cx| page.receive(Ok(Releases::default()), cx));
+    app.cx.run_until_parked();
+    let details = page.read_with(app.cx, |page, cx| page.shown_release(cx));
+    assert_eq!(details, None);
 }
 
 #[gpui_kit::test]

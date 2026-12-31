@@ -2,8 +2,24 @@
 
 use gpui_kit::{ClipboardItem, Modifiers};
 use serde_json::json;
+use wheelhouse_core::{ObjectKey, Row, Update, WatchState};
 
 use super::*;
+use crate::ui::pages::list::ListPage;
+
+/// Returns an update without the ConfigMaps with these names.
+fn removal(names: &[&str]) -> Update<Row> {
+    let key = |name: &&str| ObjectKey {
+        namespace: Some("shop".to_owned()),
+        name: (*name).to_owned(),
+    };
+    Update {
+        columns: None,
+        changed: Vec::new(),
+        removed: names.iter().map(key).collect(),
+        state: WatchState::Live,
+    }
+}
 
 impl TestApp<'_> {
     /// Adds a ConfigMap to the namespace that the app shows.
@@ -54,6 +70,32 @@ impl TestApp<'_> {
             let names = selected.iter().map(|object| object.name().to_owned());
             names.collect()
         })
+    }
+
+    fn list(&self) -> Entity<ListPage> {
+        self.cluster()
+            .read_with(self.cx, |cluster, _| cluster.list().unwrap().clone())
+    }
+
+    /// Returns the number of the row with the open menu.
+    fn marked_row(&self) -> Option<usize> {
+        self.list()
+            .read_with(self.cx, |list, cx| list.marked_row(cx))
+    }
+
+    /// Removes ConfigMaps, and clicks a row before the next drawing. The user still sees the
+    /// earlier rows.
+    fn click_before_drawing(&mut self, removed: &[&str], row: usize, button: MouseButton) {
+        for name in removed {
+            self.engine.staging.remove("ConfigMap", "shop", name);
+        }
+        let (list, update) = (self.list(), removal(removed));
+        self.act(|window, cx| {
+            window.render_frame(cx);
+            let position = window.find(("row", row)).bounds().center();
+            list.update(cx, |list, cx| list.apply(update, cx));
+            click_without_drawing(position, button, window, cx);
+        });
     }
 
     /// Clicks a row while the user holds other keys.
@@ -200,12 +242,7 @@ fn a_menu_belongs_to_its_row_during_an_update(cx: &mut TestAppContext) {
     app.open_menu(1);
     app.add_config_map("c");
     assert_eq!(app.shown_names(), ["b", "c", "d", "f"]);
-    let marked = |app: &TestApp<'_>| {
-        app.cluster().read_with(app.cx, |cluster, cx| {
-            cluster.list().unwrap().read(cx).marked_row(cx)
-        })
-    };
-    assert_eq!(marked(&app), Some(2));
+    assert_eq!(app.marked_row(), Some(2));
     // The last command of the menu deletes.
     app.press("end");
     app.press("enter");
@@ -275,4 +312,136 @@ fn a_double_click_opens_the_details(cx: &mut TestAppContext) {
         window.double_click(("row", 1_usize), cx);
     });
     assert_eq!(app.shown_details().as_deref(), Some("d"));
+}
+
+#[gpui_kit::test]
+fn a_click_before_the_drawing_of_an_update_selects_the_visible_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.click_before_drawing(&["b"], 1, MouseButton::Left);
+    assert_eq!(app.shown_names(), ["d", "f"]);
+    assert_eq!(app.selected_names(), ["d"]);
+    assert_eq!(app.shown_details().as_deref(), Some("d"));
+}
+
+#[gpui_kit::test]
+fn a_menu_before_the_drawing_of_an_update_belongs_to_the_visible_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.click_before_drawing(&["b"], 1, MouseButton::Right);
+    assert_eq!(app.marked_row(), Some(0));
+    // The last command of the menu deletes.
+    app.press("end");
+    app.press("enter");
+    app.wait(Duration::from_secs(1));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.shown_names(), ["f"]);
+}
+
+#[gpui_kit::test]
+fn a_menu_on_a_selection_keeps_all_objects_before_the_drawing(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.click_with(1, Modifiers::none());
+    app.click_with(2, Modifiers::shift());
+    app.click_before_drawing(&["b"], 2, MouseButton::Right);
+    app.press("end");
+    app.press("enter");
+    app.wait(Duration::from_secs(1));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert!(app.shown_names().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_drawing_of_an_update_shows_the_new_selection(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.click_with(1, Modifiers::none());
+    let list = app.list();
+    let selected = |window: &Window, count: usize| -> Vec<Option<bool>> {
+        let rows = (0..count).map(|row| window.find(("row", row)).selected());
+        rows.collect()
+    };
+    app.act(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            selected(window, 3),
+            [Some(false), Some(true), Some(false)],
+            "before the update"
+        );
+        list.update(cx, |list, cx| list.apply(removal(&["d"]), cx));
+        window.render_frame(cx);
+        assert!(window.try_find(("row", 2_usize)).is_none());
+        assert_eq!(selected(window, 2), [Some(false), Some(false)]);
+    });
+    assert!(app.selected_names().is_empty());
+    // The commands do not reach the removed object.
+    app.press("cmd-backspace");
+    assert!(!app.has("perform"));
+}
+
+#[gpui_kit::test]
+fn a_drawing_combines_all_updates_once(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.show(Destination::Kind(resource("Pod")));
+    let (list, cluster) = (app.list(), app.cluster());
+    let count = |app: &TestApp<'_>| list.read_with(app.cx, |list, _| list.combinations);
+    let before = count(&app);
+    // A changed pod arrives as a row of the list, and as an object of the model.
+    app.act(|_, cx| {
+        let row = list.read(cx).shown_row(0);
+        let update = Update {
+            changed: vec![row],
+            ..removal(&[])
+        };
+        list.update(cx, |list, cx| list.apply(update, cx));
+        let model = cluster.read(cx).model().clone();
+        model.update(cx, |_, cx| cx.notify());
+    });
+    assert_eq!(count(&app), before + 1);
+    app.has("window");
+    assert_eq!(count(&app), before + 1, "a drawing without an update");
+}
+
+#[gpui_kit::test]
+fn a_change_of_the_user_contains_the_waiting_update(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    let list = app.list();
+    let names = app.cx.update(|cx| {
+        list.update(cx, |list, cx| {
+            list.apply(removal(&["d"]), cx);
+            assert_eq!(list.shown_names(), ["b", "d", "f"], "the visible rows");
+            let key = list.shown_row(2).key.clone();
+            list.select(&key, cx);
+            list.shown_names()
+        })
+    });
+    assert_eq!(names, ["b", "f"]);
+    assert_eq!(app.selected_names(), ["f"]);
+}
+
+#[gpui_kit::test]
+fn the_position_of_a_removed_object_follows_the_rows_above(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    for name in ["h", "j"] {
+        app.add_config_map(name);
+    }
+    app.click_with(2, Modifiers::none());
+    let list = app.list();
+    for name in ["b", "f"] {
+        app.engine.staging.remove("ConfigMap", "shop", name);
+    }
+    list.update(app.cx, |list, cx| list.apply(removal(&["b", "f"]), cx));
+    assert!(app.selected_names().is_empty());
+    for name in ["a", "c"] {
+        app.add_config_map(name);
+    }
+    assert_eq!(app.shown_names(), ["a", "c", "d", "h", "j"]);
+    app.press("down");
+    assert_eq!(app.selected_names(), ["h"]);
 }

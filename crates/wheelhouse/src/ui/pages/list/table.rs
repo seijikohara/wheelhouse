@@ -398,6 +398,22 @@ pub fn arrange(
     shown
 }
 
+/// Returns the new number of a position between the rows after an update. The position stays
+/// below the closest row above it that still exists. Without rows, the number stays the same.
+pub fn follow(position: usize, earlier: &[Entry], shown: &[Entry]) -> usize {
+    if earlier.is_empty() || shown.is_empty() {
+        return position;
+    }
+    let rows: HashMap<&str, usize> = shown
+        .iter()
+        .enumerate()
+        .map(|(row, entry)| (entry.id.as_str(), row))
+        .collect();
+    let mut above = earlier.iter().take(position).rev();
+    let row = above.find_map(|entry| rows.get(entry.id.as_str()));
+    row.map_or(0, |row| row + 1)
+}
+
 /// Returns the number of the entries with each state that needs a word.
 pub fn healths(entries: &[Entry]) -> Vec<(Health, usize)> {
     let mut counts: HashMap<u8, (Health, usize)> = HashMap::new();

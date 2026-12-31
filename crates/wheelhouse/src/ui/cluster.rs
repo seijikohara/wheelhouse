@@ -164,7 +164,7 @@ impl ClusterView {
             ClusterEvent::Show(destination) => self.show(destination.clone(), window, cx),
             ClusterEvent::ReleasesChanged => {
                 if let Page::Releases(page) = &self.page {
-                    page.update(cx, |page, cx| page.read(window, cx));
+                    page.update(cx, |page, cx| page.read(cx));
                 }
             }
             // The window opens the dialog.
@@ -456,6 +456,14 @@ impl ClusterView {
         }
     }
 
+    #[cfg(test)]
+    pub fn releases(&self) -> Option<&Entity<ReleasesPage>> {
+        match &self.page {
+            Page::Releases(page) => Some(page),
+            _ => None,
+        }
+    }
+
     pub fn focus_page(&self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.read(cx).api().is_none() {
             // The page is not on the screen, so no key would reach the window.
@@ -593,10 +601,10 @@ impl ClusterView {
         }
     }
 
-    pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         match &self.page {
             Page::List(list) => list.update(cx, |list, cx| list.watch(cx)),
-            Page::Releases(page) => page.update(cx, |page, cx| page.read(window, cx)),
+            Page::Releases(page) => page.update(cx, |page, cx| page.read(cx)),
             Page::Empty | Page::Attention(_) | Page::Comparison(_) => {}
         }
     }

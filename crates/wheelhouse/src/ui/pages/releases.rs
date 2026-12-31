@@ -51,7 +51,10 @@ const DETAILS_WIDTHS: (f32, f32) = (340., 760.);
 
 pub struct ReleasesPage {
     model: Entity<ClusterModel>,
+    /// The releases of the table. Each number of a row refers to them.
     releases: Loaded<Releases>,
+    /// The releases that the next drawing gives to the table.
+    received: Option<Loaded<Releases>>,
     table: Entity<TableState<ReleaseTable>>,
     details: Option<(Entity<ReleaseDetails>, Subscription)>,
     /// The focus of the table. The page keeps it while the list has no rows.
@@ -94,6 +97,7 @@ impl ReleasesPage {
         let mut this = Self {
             model,
             releases: Loaded::Reading,
+            received: None,
             details: None,
             focus: table.focus_handle(cx),
             table,
@@ -101,12 +105,12 @@ impl ReleasesPage {
             _reading: None,
             _events: events,
         };
-        this.read(window, cx);
+        this.read(cx);
         this
     }
 
     /// Reads the releases again. The present ones stay visible in the meantime.
-    pub fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn read(&mut self, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
         let Some(api) = model.api() else {
             return;
@@ -114,25 +118,45 @@ impl ReleasesPage {
         let namespaces = model.namespaces().clone();
         let work =
             cx.background_spawn(async move { api.releases(&namespaces, &Control::default()) });
-        self._reading = Some(cx.spawn_in(window, async move |this, cx| {
+        self._reading = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             // The user can close the page.
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.releases = match result {
-                    Ok(mut releases) => {
-                        releases.releases.sort_by_key(key);
-                        Loaded::Ready(releases)
-                    }
-                    Err(error) => Loaded::Failed(error),
-                };
-                let rows = ReleaseRow::all(this.items());
-                data_table::update(&this.table, cx, |table| table.rows = rows);
-                if this.details.is_some() {
-                    this.show_details(window, cx);
-                }
-                cx.notify();
-            });
+            let _ = this.update(cx, |this, cx| this.receive(result, cx));
         }));
+    }
+
+    /// Keeps the releases for the next drawing. The table identifies a clicked row by its
+    /// number, and a click before the drawing belongs to the rows on the screen.
+    pub fn receive(&mut self, result: Result<Releases, Error>, cx: &mut Context<Self>) {
+        self.received = Some(match result {
+            Ok(mut releases) => {
+                releases.releases.sort_by_key(key);
+                Loaded::Ready(releases)
+            }
+            Err(error) => Loaded::Failed(error),
+        });
+        cx.notify();
+    }
+
+    /// Gives the received releases to the table.
+    fn show_received(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(releases) = self.received.take() else {
+            return;
+        };
+        self.releases = releases;
+        let rows = ReleaseRow::all(self.items());
+        data_table::update(&self.table, cx, |table| table.rows = rows);
+        if self.details.is_some() {
+            // New details ask for another drawing. GPUI ignores the request during a drawing.
+            cx.defer_in(window, Self::show_details);
+        }
+    }
+
+    /// Returns the name of the release in the details.
+    #[cfg(test)]
+    pub fn shown_release(&self, cx: &App) -> Option<String> {
+        let (details, _) = self.details.as_ref()?;
+        Some(details.read(cx).release().name.clone())
     }
 
     fn items(&self) -> &[Release] {
@@ -231,9 +255,10 @@ impl ReleasesPage {
                 let retry = Button::new("retry-releases")
                     .outline()
                     .label("Try again")
-                    .on_click(cx.listener(|this, _, window, cx| {
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.releases = Loaded::Reading;
-                        this.read(window, cx);
+                        this.received = None;
+                        this.read(cx);
                         cx.notify();
                     }));
                 explained(IconName::Ban, title, explanation)
@@ -280,6 +305,7 @@ impl ReleasesPage {
 
 impl Render for ReleasesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.show_received(window, cx);
         self.fit_columns(window, cx);
         let count = self.items().len();
         let list = v_flex()

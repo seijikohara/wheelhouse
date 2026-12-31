@@ -597,7 +597,7 @@ impl Shell {
                 if this.active.is_none() {
                     this.read_contexts(window, cx);
                 }
-                this.update_cluster(cx, |cluster, cx| cluster.refresh(window, cx));
+                this.update_cluster(cx, ClusterView::refresh);
             }))
     }
 }

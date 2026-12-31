@@ -5,6 +5,7 @@ mod table;
 
 use std::{
     collections::HashMap,
+    mem,
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -87,9 +88,13 @@ pub struct ListPage {
     model: Entity<ClusterModel>,
     resource: ResourceType,
     id: KindId,
+    /// The latest rows of the cluster. The table can still have the earlier ones.
     rows: Collection<Row>,
+    /// Whether the rows, the words, or the usage are newer than the table.
+    is_stale: bool,
     derived: HashMap<ObjectKey, Derived>,
     entries: Vec<Entry>,
+    /// The rows of the table. Each number of a row refers to them.
     shown: Rc<[Entry]>,
     /// All columns, also the ones that do not fit.
     columns: Vec<ListColumn>,
@@ -110,6 +115,9 @@ pub struct ListPage {
     is_quiet: bool,
     /// The time of the last contact, if the connection is interrupted.
     interrupted_at: Option<Timestamp>,
+    /// How often the list combined all rows.
+    #[cfg(test)]
+    pub combinations: usize,
     /// The focus of the table. The page keeps it while the list has no rows.
     focus: FocusHandle,
     _watch: Option<Task<()>>,
@@ -142,7 +150,7 @@ impl ListPage {
             cx.subscribe(&selection, |this, _, _: &SelectionChange, cx| {
                 this.remember_selection(cx);
             }),
-            cx.observe(&model, |this, _, cx| this.rebuild(cx)),
+            cx.observe(&model, |this, _, cx| this.invalidate(cx)),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.arrange(cx),
                 InputEvent::PressEnter { .. } => {
@@ -158,6 +166,7 @@ impl ListPage {
             model,
             resource,
             rows: Collection::default(),
+            is_stale: true,
             derived: HashMap::new(),
             entries: Vec::new(),
             shown: Rc::default(),
@@ -174,6 +183,8 @@ impl ListPage {
             gap: None,
             is_quiet: false,
             interrupted_at: None,
+            #[cfg(test)]
+            combinations: 0,
             _watch: None,
             _subscriptions: subscriptions,
         };
@@ -202,10 +213,21 @@ impl ListPage {
                 }
             }
         }));
-        self.rebuild(cx);
+        self.invalidate(cx);
     }
 
-    fn apply(&mut self, update: Update<Row>, cx: &mut Context<Self>) {
+    /// Lets the next drawing combine the rows again.
+    ///
+    /// The table identifies a clicked row by its number. Until the next drawing, a click still
+    /// belongs to the rows on the screen, so an update must not change the rows of the table
+    /// before.
+    fn invalidate(&mut self, cx: &mut Context<Self>) {
+        self.is_stale = true;
+        cx.notify();
+    }
+
+    /// Keeps an update for the next drawing.
+    pub fn apply(&mut self, update: Update<Row>, cx: &mut Context<Self>) {
         if *self.rows.state() == WatchState::Live {
             let now = Instant::now();
             let keys = update.changed.iter().map(|row| (row.key.clone(), now));
@@ -228,11 +250,15 @@ impl ListPage {
             let model = self.model.clone();
             cx.defer(move |cx| model.update(cx, |model, cx| model.set_count(id, count, cx)));
         }
-        self.rebuild(cx);
+        self.invalidate(cx);
     }
 
     /// Combines the rows of the API server with the words and the usage.
-    fn rebuild(&mut self, cx: &mut Context<Self>) {
+    fn combine(&mut self, cx: &App) {
+        #[cfg(test)]
+        {
+            self.combinations += 1;
+        }
         let now = Timestamp::now();
         let model = self.model.read(cx);
         let usage = match (self.id.group.as_str(), self.id.kind.as_str()) {
@@ -300,13 +326,22 @@ impl ListPage {
         };
         self.derived = derived;
         self.entries = entries;
-        self.arrange(cx);
     }
 
-    /// Applies the search, the state, and the order.
+    /// Gives the table the latest rows after the search, the state, and the order.
     fn arrange(&mut self, cx: &mut Context<Self>) {
+        let is_update = mem::take(&mut self.is_stale);
+        if is_update {
+            self.combine(cx);
+        }
         let query = self.search.read(cx).value().to_string();
-        self.shown = table::arrange(&self.entries, &query, self.health, self.sort).into();
+        let shown = table::arrange(&self.entries, &query, self.health, self.sort).into();
+        let earlier = mem::replace(&mut self.shown, shown);
+        if is_update {
+            self.gap = self
+                .gap
+                .map(|gap| table::follow(gap, &earlier, &self.shown));
+        }
         self.columns = table::columns(self.rows.columns(), &self.entries, self.layout);
         let previous = self.table.read(cx).selected_row();
         let (shown, sort, columns) = (self.shown.clone(), self.sort, self.fitting_columns());
@@ -317,18 +352,23 @@ impl ListPage {
         });
         // A new watch starts without rows, and the selected ones return.
         if *self.rows.state() == WatchState::Live {
-            self.forget_missing(previous, cx);
+            self.forget_missing(previous, &earlier, cx);
         }
         cx.notify();
     }
 
     /// Removes the rows that disappeared from the selection. A row that returns under the
     /// same name can be another object, and must not be selected without the user.
-    fn forget_missing(&mut self, previous: Option<usize>, cx: &mut Context<Self>) {
+    fn forget_missing(
+        &mut self,
+        previous: Option<usize>,
+        earlier: &[Entry],
+        cx: &mut Context<Self>,
+    ) {
         let selected = self.table.read(cx).selected_rows(cx);
         if selected.len() < self.selected_count {
             if selected.is_empty() {
-                self.gap = previous;
+                self.gap = previous.map(|row| table::follow(row, earlier, &self.shown));
             }
             self.change_quietly(|this, cx| this.select_rows(selected, cx), cx);
         }
@@ -384,6 +424,11 @@ impl ListPage {
         names.collect()
     }
 
+    #[cfg(test)]
+    pub fn shown_row(&self, row: usize) -> Arc<Row> {
+        self.shown[row].row.clone()
+    }
+
     /// Returns the row with the open menu.
     #[cfg(test)]
     pub fn marked_row(&self, cx: &App) -> Option<usize> {
@@ -407,6 +452,10 @@ impl ListPage {
 
     /// Selects one object, and scrolls to it. The list does not tell the window.
     pub fn select(&mut self, key: &ObjectKey, cx: &mut Context<Self>) {
+        // The object can be a part of an update that the table does not have yet.
+        if self.is_stale {
+            self.arrange(cx);
+        }
         let row = self.shown.iter().position(|entry| entry.row.key == *key);
         self.change_quietly(
             |this, cx| match row {
@@ -477,7 +526,6 @@ impl ListPage {
         }
         self.table
             .update(cx, |table, _| table.delegate_mut().selected = selected);
-        cx.notify();
     }
 
     /// Continues at the position of a row that disappeared. Returns whether there is one.
@@ -728,6 +776,10 @@ impl ListPage {
 
 impl Render for ListPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The table draws after the page, so the screen and the table get the same rows.
+        if self.is_stale {
+            self.arrange(cx);
+        }
         let interruption = match self.rows.state() {
             WatchState::Interrupted(error) if !self.entries.is_empty() => Some(error.clone()),
             _ => None,
