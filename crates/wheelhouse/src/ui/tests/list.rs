@@ -110,8 +110,10 @@ impl TestApp<'_> {
         self.act(|window, cx| {
             window.render_frame(cx);
             window.right_click(("row", row), cx);
+        });
+        self.act(|window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find_by_label("Delete…").is_some());
+            assert!(!window.find_all_by_role(Role::MenuItem).is_empty());
         });
     }
 }
@@ -444,4 +446,87 @@ fn the_position_of_a_removed_object_follows_the_rows_above(cx: &mut TestAppConte
     assert_eq!(app.shown_names(), ["a", "c", "d", "h", "j"]);
     app.press("down");
     assert_eq!(app.selected_names(), ["h"]);
+}
+
+#[gpui_kit::test]
+fn an_object_that_disappears_during_an_interruption_leaves_the_selection(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.engine.staging.interrupt();
+    app.cx.run_until_parked();
+    app.click_with(1, Modifiers::none());
+    assert_eq!(app.selected_names(), ["d"]);
+    // The first update after the interruption has no longer the object.
+    app.engine.staging.remove("ConfigMap", "shop", "d");
+    let list = app.list();
+    list.update(app.cx, |list, cx| list.apply(removal(&["d"]), cx));
+    app.engine.staging.restore();
+    app.cx.run_until_parked();
+    app.add_config_map("d");
+    assert_eq!(app.shown_names(), ["b", "d", "f"]);
+    assert!(app.selected_names().is_empty());
+    app.press("cmd-backspace");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("perform"));
+}
+
+#[gpui_kit::test]
+fn a_row_that_the_search_hides_during_an_interruption_leaves_the_selection(
+    cx: &mut TestAppContext,
+) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.engine.staging.interrupt();
+    app.cx.run_until_parked();
+    app.click_with(1, Modifiers::none());
+    app.press("cmd-f");
+    app.input("f");
+    app.press("escape");
+    assert_eq!(app.shown_names(), ["b", "d", "f"]);
+    assert!(app.selected_names().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_selection_returns_after_a_new_reading_during_an_interruption(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.click_with(1, Modifiers::none());
+    app.engine.staging.interrupt();
+    app.cx.run_until_parked();
+    app.press("cmd-r");
+    assert!(app.shown_names().is_empty());
+    app.engine.staging.restore();
+    app.cx.run_until_parked();
+    assert_eq!(app.selected_names(), ["d"]);
+    // Another object with the same name does not return into the selection.
+    app.engine.staging.interrupt();
+    app.cx.run_until_parked();
+    app.press("cmd-r");
+    app.engine.staging.remove("ConfigMap", "shop", "d");
+    app.engine.staging.restore();
+    app.cx.run_until_parked();
+    app.add_config_map("d");
+    assert_eq!(app.shown_names(), ["b", "d", "f"]);
+    assert!(app.selected_names().is_empty());
+}
+
+#[gpui_kit::test]
+fn an_object_that_disappears_during_the_first_reading_leaves_the_selection(
+    cx: &mut TestAppContext,
+) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    let list = app.list();
+    let reading = Update {
+        state: WatchState::Loading,
+        ..removal(&[])
+    };
+    list.update(app.cx, |list, cx| list.apply(reading, cx));
+    app.click_with(1, Modifiers::none());
+    app.engine.staging.remove("ConfigMap", "shop", "d");
+    list.update(app.cx, |list, cx| list.apply(removal(&["d"]), cx));
+    app.cx.run_until_parked();
+    app.add_config_map("d");
+    assert_eq!(app.shown_names(), ["b", "d", "f"]);
+    assert!(app.selected_names().is_empty());
 }

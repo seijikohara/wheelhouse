@@ -107,7 +107,8 @@ pub struct ListPage {
     health: Option<Health>,
     search: Entity<InputState>,
     table: Entity<TableState<Rows>>,
-    /// The number of selected rows after the latest change of the selection.
+    /// The number of selected rows after the latest change of the selection, also the ones that
+    /// a new reading has not returned yet.
     selected_count: usize,
     /// The position of the selected row that disappeared.
     gap: Option<usize>,
@@ -350,11 +351,21 @@ impl ListPage {
             rows.sort = sort;
             rows.columns = columns;
         });
-        // A new watch starts without rows, and the selected ones return.
-        if *self.rows.state() == WatchState::Live {
+        if self.is_complete() {
             self.forget_missing(previous, &earlier, cx);
         }
         cx.notify();
+    }
+
+    /// Returns whether a selected object without a row disappeared. A new reading starts without
+    /// rows, and the selected ones return. An interruption can end the reading before the first
+    /// row, but otherwise the rows of the last contact stay.
+    fn is_complete(&self) -> bool {
+        match self.rows.state() {
+            WatchState::Loading => false,
+            WatchState::Interrupted(_) => !self.rows.items().is_empty(),
+            WatchState::Live => true,
+        }
     }
 
     /// Removes the rows that disappeared from the selection. A row that returns under the
@@ -521,9 +532,12 @@ impl ListPage {
     /// Keeps the selected objects for the menu of the table.
     fn remember_selection(&mut self, cx: &mut Context<Self>) {
         let selected = self.selected(cx);
-        if *self.rows.state() == WatchState::Live {
-            self.selected_count = selected.len();
-        }
+        self.selected_count = if self.is_complete() {
+            selected.len()
+        } else {
+            // The other selected rows can still return.
+            self.selected_count.max(selected.len())
+        };
         self.table
             .update(cx, |table, _| table.delegate_mut().selected = selected);
     }
