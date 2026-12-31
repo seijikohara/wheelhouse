@@ -16,7 +16,7 @@ use wheelhouse_core::Context;
 use super::{
     ClusterView,
     contexts::ContextsPage,
-    dialogs::{self, manifest::ManifestDialog},
+    dialogs::{self, manifest::ManifestDialog, upgrade::UpgradeDialog},
     elements::plain,
     namespaces::NamespacePicker,
     notices,
@@ -63,6 +63,7 @@ pub struct Shell {
     pub(super) namespaces: Option<Entity<NamespacePicker>>,
     /// The latest dialog for new YAML.
     pub(super) manifest: Option<WeakEntity<ManifestDialog>>,
+    upgrade: Option<WeakEntity<UpgradeDialog>>,
     closing: Closing,
     _subscriptions: Vec<Subscription>,
 }
@@ -108,6 +109,7 @@ impl Shell {
             contexts: cx.new(|cx| ContextsPage::new(shell, window, cx)),
             namespaces: None,
             manifest: None,
+            upgrade: None,
             closing: Closing::No,
             _subscriptions: subscriptions,
         };
@@ -192,6 +194,9 @@ impl Shell {
                         Err(error) => notices::refuse(plain(&error), window, cx),
                     }
                 }
+                ClusterEvent::UpgradeRelease(content) => {
+                    this.upgrade = Some(dialogs::upgrade::open(model, content, window, cx));
+                }
                 _ => {}
             },
         )
@@ -253,11 +258,13 @@ impl Shell {
     /// If the user would lose work, the window shows a question instead.
     pub fn can_close(&mut self, window: &mut Window, cx: &mut ViewContext<Self>) -> bool {
         let manifest = self.manifest.as_ref().and_then(WeakEntity::upgrade);
+        let upgrade = self.upgrade.as_ref().and_then(WeakEntity::upgrade);
         let reasons: Vec<String> = self
             .tabs
             .iter()
             .flat_map(|tab| tab.read(cx).unfinished_work(cx))
             .chain(manifest.and_then(|manifest| manifest.read(cx).unfinished_work(cx)))
+            .chain(upgrade.and_then(|upgrade| upgrade.read(cx).unfinished_work(cx)))
             .collect();
         if reasons.is_empty() || matches!(self.closing, Closing::Agreed) {
             return true;

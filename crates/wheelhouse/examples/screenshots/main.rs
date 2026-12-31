@@ -45,6 +45,18 @@ const METRICS_INTERVAL: Duration = Duration::from_secs(30);
 /// The measurements for a graph of 20 minutes.
 const MEASUREMENTS: usize = 40;
 
+/// Opens the dialog for a new revision of a release, and fills its fields.
+fn open_upgrade(scene: &mut Scene) -> Result<()> {
+    scene.open("staging")?;
+    scene.press("cmd-6 end")?;
+    scene.click("upgrade")?;
+    scene.input("https://charts.example.com")?;
+    scene.press("tab tab cmd-a")?;
+    scene.input("2.2.0")?;
+    scene.press("tab cmd-a")?;
+    scene.input("replicaCount: 5\nservice:\n  type: ClusterIP\n")
+}
+
 /// The positions of the tabs of a release.
 const MANIFEST: usize = 2;
 const HISTORY: usize = 3;
@@ -355,6 +367,13 @@ const OTHER: &[(&str, Act)] = &[
     ("other-releases", |scene| {
         scene.open("staging")?;
         scene.press("cmd-6 down down down")
+    }),
+    ("other-upgrade", |scene| open_upgrade(scene)),
+    ("other-upgrade-review", |scene| {
+        open_upgrade(scene)?;
+        scene.click("review-upgrade")?;
+        scene.wait(Duration::from_secs(1));
+        Ok(())
     }),
     ("other-releases-hidden", |scene| {
         scene.engine.staging.forbid("ConfigMap");

@@ -1,13 +1,16 @@
 //! The changes that a user can review before the app performs them.
 
 use wheelhouse_core::{
-    Change, Content, DrainOptions, DrainPlan, Object, ObjectRef, Propagation, Release, ReleaseStore,
+    Change, ChartLocation, Content, DrainOptions, DrainPlan, Error, Object, ObjectRef, Propagation,
+    Release, ReleaseStore, ReviewedUpgrade,
 };
 use wheelhouse_insight::{self as insight, Operation, RelationKind};
 
 use super::{
     ClusterModel, KindId,
+    diff::Document,
     kinds::{has_contents, to_insight},
+    release::documents,
 };
 use crate::format;
 
@@ -27,6 +30,11 @@ pub enum Work {
     },
     RollBackRelease(Box<Release>),
     UninstallRelease(Box<Release>),
+    UpgradeRelease {
+        reviewed: Box<ReviewedUpgrade>,
+        /// The values and the objects before and after the upgrade.
+        documents: Vec<Document>,
+    },
 }
 
 /// How the user can return to the earlier state.
@@ -136,7 +144,10 @@ impl Proposal {
     pub fn count(&self) -> usize {
         match &self.work {
             Work::Changes(changes) => changes.len(),
-            Work::Drain { .. } | Work::RollBackRelease(_) | Work::UninstallRelease(_) => 1,
+            Work::Drain { .. }
+            | Work::RollBackRelease(_)
+            | Work::UninstallRelease(_)
+            | Work::UpgradeRelease { .. } => 1,
         }
     }
 
@@ -154,6 +165,7 @@ impl Proposal {
             Work::RollBackRelease(release) | Work::UninstallRelease(release) => {
                 release.name.clone()
             }
+            Work::UpgradeRelease { reviewed, .. } => reviewed.after.release.name.clone(),
         }
     }
 }
@@ -738,6 +750,62 @@ impl<'a> Proposals<'a> {
                 format!("{name} returned to revision {revision}"),
             )
         }
+    }
+
+    /// Changes the chart and the values of a Helm release.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a manifest of the release is not valid YAML.
+    pub fn upgrade_release(&self, reviewed: &ReviewedUpgrade) -> Result<Proposal, Error> {
+        let (before, after) = (&reviewed.before.release, &reviewed.after.release);
+        let name = &after.name;
+        let location = &reviewed.upgrade.location;
+        let place = location.to_string();
+        let version = Some(&*after.chart_version);
+        let (repository, chart, version) = match location {
+            ChartLocation::Repository(address) => (Some(&**address), &*before.chart, version),
+            ChartLocation::Registry(_) => (None, &*place, version),
+            ChartLocation::Folder(_) => (None, &*place, None),
+        };
+        let chart = insight::HelmChart {
+            repository,
+            chart,
+            version,
+        };
+        let command = insight::Command::upgrade_release(&self.helm_release(after), &chart);
+        let title = |release: &Release| format!("{} {}", release.chart, release.chart_version);
+        let (old, new) = (title(before), title(after));
+        let effect = if old == new {
+            format!("Helm installs {new} again")
+        } else {
+            format!("Helm replaces {old} with {new}")
+        };
+        let hooks = match reviewed.hooks.as_slice() {
+            [] => String::new(),
+            hooks => format!(
+                " Helm also runs the hooks of the chart: {}.",
+                enumerate(hooks)
+            ),
+        };
+        Ok(Proposal {
+            commands: vec![command.to_string()],
+            is_dangerous: true,
+            ..Proposal::new(
+                format!("Upgrade {name}?"),
+                "Upgrade",
+                format!(
+                    "{effect}, and creates revision {}. Changes that Helm did not make can \
+                     disappear.{hooks}",
+                    after.revision
+                ),
+                Work::UpgradeRelease {
+                    reviewed: Box::new(reviewed.clone()),
+                    documents: documents(&reviewed.before, &reviewed.after)?,
+                },
+                format!("Upgraded {name} to {}", after.chart_version),
+            )
+        })
     }
 
     /// Removes a Helm release with its objects.

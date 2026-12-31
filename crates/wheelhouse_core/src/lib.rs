@@ -85,7 +85,9 @@ pub use control::Control;
 pub use drain::{DrainOptions, DrainPlan, DrainPod, DrainProgress, RemainingPod};
 pub use error::{Error, FieldConflict, ProgramMessage};
 pub use forward::ForwardStatus;
-pub use helm::{Release, ReleaseContent, ReleaseStore, Releases};
+pub use helm::{
+    ChartLocation, Release, ReleaseContent, ReleaseStore, ReleaseUpgrade, Releases, ReviewedUpgrade,
+};
 pub use kubeconfig::{Context, KubeconfigSource};
 pub use logs::{LogLine, LogQuery, LogSource, LogUpdate};
 pub use object::{Content, Object};

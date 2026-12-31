@@ -29,7 +29,7 @@ A wheelhouse is the room from which a crew steers a ship. Kubernetes is the Gree
 - **Review before a change:** The cluster checks a change without storing it. Wheelhouse then shows the different lines and the same change as a `kubectl` command. [Some changes](#limits) have no such check.
 - **Protected contexts:** A context with a production name starts as protected. Wheelhouse then refuses all changes until you type the name of the context.
 - **Comparison:** Compare the objects of two clusters or namespaces field by field. Values that each cluster sets itself do not appear.
-- **Tools for daily work:** Read the merged logs of a workload, open a shell, forward a port, edit YAML, and roll back Helm releases.
+- **Tools for daily work:** Read the merged logs of a workload, open a shell, forward a port, edit YAML, and upgrade or roll back Helm releases.
 - **All types:** The sidebar contains every type that the cluster can list and watch, also your custom types.
 
 ## Install
@@ -135,12 +135,12 @@ Wheelhouse contains no account and no telemetry. These programs and servers take
 | Your login shell | When the app reads the kubeconfig files | The values of `PATH` and `KUBECONFIG` |
 | The authentication program in the kubeconfig, such as `aws` | When the app needs credentials for the cluster | A token or a certificate. The program can contact other servers. |
 | The identity provider in the kubeconfig | When the token of an `oidc` user expires | A new token, with the refresh token of the kubeconfig |
-| `helm` | Only after you confirm a rollback or the removal of a release | The change of the release |
+| `helm` | After you confirm a change of a release, and when you review an upgrade | The change of the release. For an upgrade, `helm` reads the chart from the location that you enter. |
 
 **Credentials:** Wheelhouse keeps tokens and certificates only in memory. It never writes them, and it never changes a kubeconfig file.
 
 **Settings:** Wheelhouse stores its settings in `~/Library/Preferences/io.github.seijikohara.wheelhouse.plist`.
-The file contains the names and the server addresses of your contexts, but no credentials.
+The file contains the names and the server addresses of your contexts and the locations of your charts, but no credentials.
 The user guide lists [the complete content](docs/guide.md#what-wheelhouse-stores).
 
 **Values of Secrets:**
@@ -183,11 +183,11 @@ A real cluster needs more time, because the network is slower.
 - **Authentication programs:** Wheelhouse runs the program that your kubeconfig names. Install it, and make it available in the `PATH` of your login shell.
 - **Unsupported authentication:** Wheelhouse cannot use a program that needs a terminal. The old `gcp` and `azure` providers do not work.
 - **The `oidc` provider:** macOS must trust the certificate of the identity provider, because Wheelhouse ignores `idp-certificate-authority` in the kubeconfig.
-- **Changes without a check:** The cluster does not check a change of a Helm release before you confirm it. It cannot check the deletion of an object that an extension server stores.
+- **Changes without a check:** The cluster does not check the rollback or the removal of a Helm release before you confirm it. It cannot check the deletion of an object that an extension server stores.
 - **Changes without an undo:** You cannot undo a restart, a deletion, a new job, or a change of a Helm release. For 20 seconds after a deletion, you can create the objects again from their YAML, but without their data and their state.
 - **Problems:** The explanations cover common causes. Wheelhouse examines only the selected namespaces and the types that you can read.
 - **CPU and memory:** The cluster needs [metrics-server](https://github.com/kubernetes-sigs/metrics-server) for these values. The history covers at most one hour. It ends when you close the tab of the context.
-- **Helm:** Wheelhouse does not show releases that Helm stores in an SQL database. A rollback and a removal need the program `helm`. Wheelhouse cannot install or upgrade a chart.
+- **Helm:** Wheelhouse does not show releases that Helm stores in an SQL database. Every change of a release needs the program `helm`. Wheelhouse cannot install a new release. It cannot sign in to a chart repository with a password.
 - **Logs:** One log contains at most 100 containers, 50,000 lines, and 64 MiB of text.
 - **Shell:** Joined emoji and Arabic letters appear one by one.
 - **Untested situations:** The input of Japanese in a shell and the sleep of a Mac during a connection are untested.

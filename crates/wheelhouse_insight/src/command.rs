@@ -205,6 +205,17 @@ pub struct HelmRelease<'a> {
     pub driver: Option<&'a str>,
 }
 
+/// The chart of a `helm` command.
+#[derive(Clone, Copy, Debug)]
+pub struct HelmChart<'a> {
+    /// The address of the repository. `None` means that the chart has its own address.
+    pub repository: Option<&'a str>,
+    /// The name, the address, or the folder of the chart.
+    pub chart: &'a str,
+    /// The version. `None` means that the folder contains only one.
+    pub version: Option<&'a str>,
+}
+
 impl Operation {
     /// Returns the `kubectl` command of the operation. Without a context, `kubectl`
     /// uses the current context of the kubeconfig file.
@@ -448,6 +459,18 @@ impl Command {
     /// Returns the `helm` command that deletes a release with its objects.
     pub fn uninstall_release(release: &HelmRelease<'_>) -> Self {
         Self::helm(release, &["uninstall", release.name])
+    }
+
+    /// Returns the `helm` command that changes the chart and the values of a release. The
+    /// values are in the file `values.yaml`, because they can contain secrets.
+    pub fn upgrade_release(release: &HelmRelease<'_>, chart: &HelmChart<'_>) -> Self {
+        let repository = chart.repository.map(|address| format!("--repo={address}"));
+        let version = chart.version.map(|version| format!("--version={version}"));
+        let mut words = vec!["upgrade", release.name, chart.chart];
+        words.extend(repository.as_deref());
+        words.extend(version.as_deref());
+        words.extend(["--reset-values", "--values=values.yaml"]);
+        Self::helm(release, &words)
     }
 
     fn helm(release: &HelmRelease<'_>, words: &[&str]) -> Self {
@@ -709,6 +732,37 @@ mod tests {
             key: "password".into(),
         };
         assert!(text(&remove).ends_with(r#"'--patch={"data":{"password":null}}'"#));
+    }
+
+    #[test]
+    fn a_helm_upgrade_names_the_chart_and_the_version() {
+        let release = HelmRelease {
+            context: "prod",
+            namespace: "shop",
+            name: "search",
+            driver: None,
+        };
+        let start = "helm --kube-context=prod --namespace=shop upgrade search";
+        let end = "--reset-values --values=values.yaml";
+        for (repository, chart, version, expected) in [
+            (
+                Some("https://charts.example.com"),
+                "web",
+                Some("1.3.0"),
+                "web --repo=https://charts.example.com --version=1.3.0",
+            ),
+            (None, "/charts/my web", None, "'/charts/my web'"),
+        ] {
+            let chart = HelmChart {
+                repository,
+                chart,
+                version,
+            };
+            assert_eq!(
+                Command::upgrade_release(&release, &chart).to_string(),
+                format!("{start} {expected} {end}")
+            );
+        }
     }
 
     #[test]

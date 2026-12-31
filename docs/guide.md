@@ -124,7 +124,7 @@ The protection has these effects:
 | Forward a port | Works |
 | Change, create, or delete an object | Refused |
 | Open a shell or a debug container | Refused. A shell that is already open continues. |
-| Roll back or uninstall a Helm release | Refused |
+| Upgrade, roll back, or uninstall a Helm release | Refused |
 
 The protection prevents mistakes in Wheelhouse. It does not replace the permissions (RBAC) of the cluster.
 A program that uses a forwarded port can still change data behind the port.
@@ -504,11 +504,37 @@ Wheelhouse selects the storage of the release for `helm` with the variable `HELM
 
 | Command | Result |
 | --- | --- |
+| **Upgrade…** | Helm installs [another version of the chart or other values](#upgrade-a-helm-release), and creates a new revision. Changes that Helm did not make can disappear. |
 | **Roll back…** next to a revision | Helm installs the objects of the revision again, and creates a new revision. Changes that Helm did not make can disappear. |
 | **Uninstall…** | Helm deletes all objects of the release and its history. |
 
-The cluster does not check these two changes before you confirm them, and Wheelhouse offers no undo.
-If you stop a rollback, the release can keep the state `pending-rollback`. Read the state with `helm history` before you change the release again.
+The cluster does not check a rollback or a removal before you confirm it. Wheelhouse offers no undo for the three changes.
+After an upgrade, you can return to the previous revision with **Roll back…**.
+If you stop an upgrade or a rollback, the release can keep the state `pending-upgrade` or `pending-rollback`.
+Read the state with `helm history` before you change the release again.
+
+### Upgrade a Helm release
+
+1. Select the release, and click **Upgrade…**.
+2. Enter the location of the chart. A release does not contain the location, so Wheelhouse remembers it for each release.
+3. Enter the version of the chart. An empty field selects the newest version.
+4. Edit your values. The defaults of the chart apply to all other values.
+5. Click **Review changes…**. Helm reads the chart, and the cluster checks the objects without a change.
+6. Read the differences, and click **Upgrade**.
+
+| Location | Example | Chart |
+| --- | --- | --- |
+| A chart repository | `https://charts.example.com` | The chart with the same name as the chart of the release |
+| A registry | `oci://registry.example.com/charts/web` | The chart at the address |
+| A folder on your Mac | `/Users/me/charts/web` | The chart in the folder. The folder contains one version. |
+
+- **Differences:** They compare the newest revision with the next one. The values of Secrets are hidden, but your own values are not.
+- **Hooks:** The review names the objects that Helm creates only during the upgrade. The differences do not contain them.
+- **Random values:** Helm creates the objects again for the upgrade. A random value of the chart then differs from the review.
+- **Registry with a password:** Sign in with `helm registry login` in a terminal.
+- **Repository with a password:** Wheelhouse does not accept a password in the location. Download the chart, and select its folder.
+
+Wheelhouse gives your values to `helm` directly, without a file.
 
 ## Find a command or an object
 
@@ -540,6 +566,7 @@ Wheelhouse stores its settings in `~/Library/Preferences/io.github.seijikohara.w
 - The text size, the settings of the logs, the time between two measurements, and the effect of <kbd>⌥</kbd> in a shell
 - The paths of the kubeconfig files that you added
 - For each context: its name, its server address, the protection, the color, the last connection, and the selected namespaces
+- For each Helm release that you upgraded or reviewed: its namespace, its name, and the location of its chart
 - The open tabs, and the types that you keep at the top of the sidebar
 - The forwarded ports with the names of their objects
 - The size and the position of the window
@@ -577,12 +604,14 @@ A dialog or a page shows the text of an error. Part of the text comes from the c
 | **You have no permission** | Ask the administrator of the cluster for the permission. |
 | **… cannot be reached** | Check the network, the VPN, and the proxy in the kubeconfig. |
 | **The certificate of … is not trusted** | Correct the certificate authority in the kubeconfig. |
-| **… The change did not run. Review it again** | The object is not the one that you reviewed. Read the new differences in the dialog before the next attempt. For a Helm release, close the dialog, and press <kbd>⌘R</kbd>. |
+| **… The change did not run. Review it again** | The object is not the one that you reviewed. Read the new differences in the dialog before the next attempt. For a Helm release, close the dialog, and press <kbd>⌘R</kbd>. For an upgrade, click **Cancel**, and then click **Review changes…** again. |
 | **The change can be in effect** | The app sent the change, but the answer is missing. Read the object again before you repeat the change. |
 | **The drain stopped**, **You stopped the drain** | The node stays closed. [Drain the node again](#drain-a-node), or allow new pods with **Uncordon…**. |
 | **The context … is protected** | [Allow changes](#protect-a-cluster) for some time. |
 | **The cluster reports no resource usage** | Install [metrics-server](https://github.com/kubernetes-sigs/metrics-server) in the cluster. |
 | **Install helm to change a release.** | Run `brew install helm`, and open the release again. |
+| **The location of a chart cannot contain …** | Remove the user name, the password, or the token from the address. [Sign in](#upgrade-a-helm-release) with `helm` instead, or select a folder. |
+| **The program helm returned an unknown answer** | Run `brew upgrade helm`, and review the upgrade again. |
 | **Another program uses the port …** | Select another port of your Mac, or keep the field empty. |
 | **macOS reserves the port …** | Select a port above 1023. |
 | **No pod became ready for the connection** | Find out why the pods are not ready on the page **Needs attention**. |

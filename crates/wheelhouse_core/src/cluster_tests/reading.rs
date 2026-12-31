@@ -3,7 +3,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     Action, Amounts, Change, Content, Error, Namespaces, NodeUsage, Object, PodUsage, Query,
-    ReleaseStore, Releases,
+    ReleaseStore, ReleaseUpgrade, Releases,
     testing::{log_messages, write_context},
 };
 
@@ -221,6 +221,67 @@ fn changes_a_release_in_config_maps() {
     cluster.uninstall_release(&releases()[0], &control).unwrap();
     assert_eq!(releases(), []);
     assert!(test.try_kubectl(&["get", "configmap", "settings"]).is_err());
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn an_upgrade_changes_the_values_and_the_version() {
+    for store in [ReleaseStore::Secrets, ReleaseStore::ConfigMaps] {
+        let test = TestCluster::new(&format!("helm-upgrade-{}", store.driver()));
+        let chart = write_chart(&test);
+        run_helm(&test, store, &["install", "demo", &chart, "--set", "a=1"]);
+        let (cluster, control) = (test.connect(), Control::default());
+        let namespaces = Namespaces::Some(vec![test.namespace.clone()]);
+        let release = || {
+            let releases = cluster.releases(&namespaces, &control).unwrap().releases;
+            releases.into_iter().next().unwrap()
+        };
+        let metadata = "apiVersion: v2\nname: shop\nversion: 1.3.0\n";
+        fs::write(test.folder.path().join("chart/Chart.yaml"), metadata).unwrap();
+        fs::write(
+            test.folder.path().join("chart/templates/hook.yaml"),
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: before\n  \
+             annotations: {helm.sh/hook: pre-upgrade}\n",
+        )
+        .unwrap();
+        let mut upgrade = ReleaseUpgrade {
+            release: release(),
+            location: chart.parse().unwrap(),
+            version: None,
+            values: "replicas: 5\n".to_owned(),
+        };
+        let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
+        assert_eq!(reviewed.before.release, upgrade.release);
+        assert_eq!(reviewed.before.values, "a: 1\n");
+        assert_eq!(reviewed.after.values, "replicas: 5\n");
+        assert_eq!(reviewed.after.release.chart_version, "1.3.0");
+        assert!(reviewed.after.manifest.contains("replicas: \"5\""));
+        assert!(!reviewed.after.manifest.contains("before"));
+        assert_eq!(reviewed.hooks, ["ConfigMap/before"]);
+        // The review did not change the release.
+        assert_eq!(release(), upgrade.release);
+        cluster.upgrade_release(&reviewed, &control).unwrap();
+        let settings = test.get("configmap/settings");
+        assert_eq!(settings["data"]["replicas"], "5");
+        let present = release();
+        assert_eq!((present.revision, present.store), (2, store));
+        let content = cluster.release_content(&present, &control).unwrap();
+        // The earlier values do not stay.
+        assert_eq!(content.values, "replicas: 5\n");
+        assert_eq!(content.manifest, reviewed.after.manifest);
+
+        // The review belongs to the revision 1.
+        let error = cluster.upgrade_release(&reviewed, &control);
+        assert!(matches!(error, Err(Error::Outdated(_))), "{error:?}");
+        // Empty values select the defaults of the chart.
+        upgrade.values = String::new();
+        let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
+        assert_eq!(reviewed.before.release, present);
+        assert!(reviewed.after.manifest.contains("replicas: \"1\""));
+        upgrade.values = "a: [".to_owned();
+        let error = cluster.preview_upgrade(&upgrade, &control);
+        assert!(matches!(error, Err(Error::Command { .. })), "{error:?}");
+    }
 }
 
 #[test]

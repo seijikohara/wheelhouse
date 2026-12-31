@@ -1,5 +1,7 @@
 //! Reads the releases of Helm, and runs its commands.
 
+mod upgrade;
+
 use std::{collections::HashMap, fmt, io::Read as _};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -17,6 +19,9 @@ use crate::{
     resource::{ObjectRef, ResourceType},
     watch::{Namespaces, Objects, Query, list},
 };
+
+pub use upgrade::{ChartLocation, ReleaseUpgrade, ReviewedUpgrade};
+pub(crate) use upgrade::{preview, upgrade};
 
 /// The labels of the objects with the releases.
 const RELEASES: &str = "owner=helm";
@@ -241,18 +246,22 @@ pub(crate) async fn content(
     if let Some(problem) = release.problem {
         return Err(Error::NotPossible(problem));
     }
+    Ok(read_content(&content, release))
+}
+
+fn read_content(content: &Value, release: Release) -> ReleaseContent {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let yaml = |value: &Value| match value {
         Value::Null => String::new(),
         value => to_yaml(value),
     };
-    Ok(ReleaseContent {
+    ReleaseContent {
         release,
         values: yaml(&content["config"]),
         chart_values: yaml(&content["chart"]["values"]),
         manifest: text(&content["manifest"]),
         notes: text(&content["info"]["notes"]),
-    })
+    }
 }
 
 /// Returns the name that Helm gives to the object of a revision.
@@ -317,7 +326,7 @@ fn read(object: &Object) -> Release {
     let problem = match decode(object) {
         Err(error) => error.to_string(),
         Ok(content) => {
-            let release = read_release(&content, object);
+            let release = read_release(&content, ReleaseStore::of(object), object.uid());
             let is_same = (&*release.name, &*release.namespace) == (name, namespace)
                 && release.revision == revision
                 && object.name() == object_name(name, revision);
@@ -342,7 +351,7 @@ fn read(object: &Object) -> Release {
         status: UNREADABLE.to_owned(),
         description: problem.clone(),
         problem: Some(problem),
-        ..read_release(&Value::Null, object)
+        ..read_release(&Value::Null, ReleaseStore::of(object), object.uid())
     }
 }
 
@@ -364,7 +373,7 @@ fn decode(object: &Object) -> Result<Value, Error> {
     serde_json::from_slice(&content).map_err(|_| error())
 }
 
-fn read_release(content: &Value, object: &Object) -> Release {
+fn read_release(content: &Value, store: ReleaseStore, uid: &str) -> Release {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let (info, chart) = (&content["info"], &content["chart"]["metadata"]);
     Release {
@@ -380,8 +389,8 @@ fn read_release(content: &Value, object: &Object) -> Release {
         app_version: chart["appVersion"].as_str().map(str::to_owned),
         description: text(&info["description"]),
         updated_at: read_time(&info["last_deployed"]),
-        store: ReleaseStore::of(object),
-        uid: object.uid().to_owned(),
+        store,
+        uid: uid.to_owned(),
         problem: None,
     }
 }
@@ -413,24 +422,62 @@ impl Command<'_> {
             Self::Uninstall(release) => ("uninstall", release, None),
         };
         check(connection, release).await?;
-        // A name after the two hyphens is never an option.
+        record_change();
+        let call = Call {
+            verb,
+            release,
+            options: Vec::new(),
+            operands: revision.into_iter().collect(),
+            input: None,
+        };
+        call.run(environment, context).await.map(|_| ())
+    }
+}
+
+/// A call of the program `helm` for a release.
+struct Call<'a> {
+    verb: &'static str,
+    release: &'a Release,
+    options: Vec<String>,
+    /// The words after the name of the release.
+    operands: Vec<String>,
+    /// The text for the standard input.
+    input: Option<&'a str>,
+}
+
+impl Call<'_> {
+    /// Runs the program, and returns its output. The output can contain secrets.
+    async fn run(
+        self,
+        environment: &ShellEnvironment,
+        context: &Context,
+    ) -> Result<Vec<u8>, Error> {
+        let release = self.release;
         let mut arguments = vec![
-            verb.to_owned(),
+            self.verb.to_owned(),
             format!("--namespace={}", release.namespace),
             format!("--kube-context={}", context.name),
-            "--".to_owned(),
-            release.name.clone(),
         ];
-        arguments.extend(revision);
+        arguments.extend(self.options);
+        // A name after the two hyphens is never an option.
+        arguments.extend(["--".to_owned(), release.name.clone()]);
+        arguments.extend(self.operands);
         let variables = [
             ("KUBECONFIG", context.source.variable()?),
             // The login shell of the user can select another driver.
             (DRIVER_VARIABLE, release.store.driver().into()),
         ];
-        record_change();
-        let finished = process::run(environment, PROGRAM, HINT, &arguments, variables).await?;
+        let run = process::run_with_input(
+            environment,
+            PROGRAM,
+            HINT,
+            &arguments,
+            variables,
+            self.input,
+        );
+        let finished = run.await?;
         if finished.status.success() {
-            return Ok(());
+            return Ok(finished.output);
         }
         Err(Error::Command {
             command: format!("{PROGRAM} {}", arguments.join(" ")),
@@ -479,13 +526,13 @@ mod tests {
     }
 
     /// Creates a program with the name of Helm that runs a script.
-    fn write_program(server: &FakeServer, script: &str) {
+    pub(super) fn write_program(server: &FakeServer, script: &str) {
         let program = server.folder.path().join(PROGRAM);
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    fn release(name: &str, namespace: &str, revision: u32) -> Value {
+    pub(super) fn release(name: &str, namespace: &str, revision: u32) -> Value {
         json!({
             "name": name, "namespace": namespace, "version": revision,
             "info": {"status": "deployed"}, "chart": {"metadata": {"name": "web"}},
@@ -597,7 +644,7 @@ mod tests {
 
     /// Starts a server with the same release in both stores. The user cannot read the
     /// types in `forbidden`.
-    fn server(forbidden: &'static [&'static str]) -> FakeServer {
+    pub(super) fn server(forbidden: &'static [&'static str]) -> FakeServer {
         FakeServer::start(move |request, answer| {
             let release = release("demo", "shop", 2).to_string();
             let (kind, object) = if request.path.contains("/configmaps") {

@@ -353,7 +353,11 @@ impl ReviewDialog {
         self.done = 0;
         self.changed.clear();
         self.possible.clear();
-        self.diff = None;
+        let documents = match self.proposal.as_ref().map(|proposal| &proposal.work) {
+            Some(Work::UpgradeRelease { documents, .. }) => Some(documents.clone()),
+            _ => None,
+        };
+        self.diff = documents.map(|documents| Differences::new(&documents, cx));
         self.check(cx);
         cx.notify();
     }
@@ -587,7 +591,7 @@ impl ReviewDialog {
         let running = model.read(cx).begin_change();
         let changes_release = matches!(
             proposal.work,
-            Work::RollBackRelease(_) | Work::UninstallRelease(_)
+            Work::RollBackRelease(_) | Work::UninstallRelease(_) | Work::UpgradeRelease { .. }
         );
         let control = Control::default();
         let reviewed = this.update(cx, |this, cx| {
@@ -616,6 +620,9 @@ impl ReviewDialog {
                 }
                 Work::UninstallRelease(release) => {
                     Outcome::of(api.uninstall_release(release, &control))
+                }
+                Work::UpgradeRelease { reviewed, .. } => {
+                    Outcome::of(api.upgrade_release(reviewed, &control))
                 }
             }
         });

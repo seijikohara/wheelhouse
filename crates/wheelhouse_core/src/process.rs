@@ -2,10 +2,11 @@
 
 use std::{
     ffi::OsStr,
+    io,
     process::{Command, ExitStatus, Stdio},
 };
 
-use tokio::io::AsyncReadExt as _;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::{Error, ShellEnvironment, error::ProgramMessage};
 
@@ -37,6 +38,25 @@ where
     V: IntoIterator,
     V::Item: Variable,
 {
+    run_with_input(environment, program, hint, arguments, variables, None).await
+}
+
+/// Runs a program as [`run`] does, and gives it a text on the standard input. The text
+/// can contain credentials, because other programs cannot read it.
+pub(crate) async fn run_with_input<I, V>(
+    environment: &ShellEnvironment,
+    program: &str,
+    hint: &str,
+    arguments: I,
+    variables: V,
+    input: Option<&str>,
+) -> Result<Finished, Error>
+where
+    I: IntoIterator,
+    I::Item: AsRef<OsStr>,
+    V: IntoIterator,
+    V::Item: Variable,
+{
     let path = environment.find(program).ok_or_else(|| Error::NoProgram {
         program: program.to_owned(),
         hint: hint.to_owned(),
@@ -45,7 +65,11 @@ where
     command
         .args(arguments)
         .env("PATH", &environment.search_path)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
@@ -61,12 +85,25 @@ where
     let mut group = Group(child.id());
     let mut stdout = child.stdout.take().expect("piped");
     let mut stderr = child.stderr.take().expect("piped");
+    let stdin = child.stdin.take();
+    let write = async move {
+        let (Some(mut stdin), Some(input)) = (stdin, input) else {
+            return Ok(());
+        };
+        match stdin.write_all(input.as_bytes()).await {
+            // The status of a program that ended early explains the reason.
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+            result => result,
+        }
+    };
     let (mut output, mut message) = (Vec::new(), Vec::new());
-    let (output_result, message_result, status) = tokio::join!(
+    let (input_result, output_result, message_result, status) = tokio::join!(
+        write,
         stdout.read_to_end(&mut output),
         stderr.read_to_end(&mut message),
         child.wait(),
     );
+    input_result?;
     output_result?;
     message_result?;
     let status = status?;

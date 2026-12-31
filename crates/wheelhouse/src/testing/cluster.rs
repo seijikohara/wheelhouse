@@ -14,8 +14,9 @@ use wheelhouse_core::{
     Action, Amounts, Change, Changed, Check, ClusterVersion, Control, DebugOptions, DrainOptions,
     DrainPlan, DrainPod, DrainProgress, Error, Event, ForwardStatus, LogQuery, LogUpdate,
     Measurement, Namespaces, Object, ObjectKey, ObjectRef, PermissionRule, Permissions, Query,
-    Release, ReleaseContent, ReleaseStore, Releases, Resource, ResourceType, ReviewedChange,
-    Revision, Row, Section, ShellEvent, ShellOptions, Update, WatchState, WindowSize,
+    Release, ReleaseContent, ReleaseStore, ReleaseUpgrade, Releases, Resource, ResourceType,
+    ReviewedChange, ReviewedUpgrade, Revision, Row, Section, ShellEvent, ShellOptions, Update,
+    WatchState, WindowSize,
 };
 
 use super::{changes, lock, logs, tables};
@@ -930,6 +931,26 @@ impl Api for InventedCluster {
     fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
         self.check_change(control)?;
         let call = format!("helm uninstall {}", release.name);
+        self.call(call.clone());
+        let failure = lock(&self.state).failures.remove(&call);
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn preview_upgrade(
+        &self,
+        upgrade: &ReleaseUpgrade,
+        control: &Control,
+    ) -> Result<ReviewedUpgrade, Error> {
+        self.check_change(control)?;
+        let call = format!("preview helm upgrade {}", upgrade.release.name);
+        let failure = lock(&self.state).failures.remove(&call);
+        failure.map_or_else(|| Ok(super::helm::review(upgrade)), Err)
+    }
+
+    fn upgrade_release(&self, reviewed: &ReviewedUpgrade, control: &Control) -> Result<(), Error> {
+        self.check_change(control)?;
+        let after = &reviewed.after.release;
+        let call = format!("helm upgrade {} {}", after.name, after.chart_version);
         self.call(call.clone());
         let failure = lock(&self.state).failures.remove(&call);
         failure.map_or(Ok(()), Err)

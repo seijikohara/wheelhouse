@@ -12,7 +12,7 @@ use gpui_kit::{AppContext as _, Context as ViewContext, EventEmitter, SharedStri
 use jiff::{SignedDuration, Timestamp};
 use wheelhouse_core::{
     Action, ClusterVersion, Collection, Context, Control, Error, Namespaces, Object, ObjectKey,
-    ObjectRef, Permissions, Query, Resource, ResourceType, WatchState,
+    ObjectRef, Permissions, Query, ReleaseContent, Resource, ResourceType, WatchState,
 };
 use wheelhouse_insight::{self as insight, DIAGNOSED_KINDS, Summary, summarize};
 
@@ -89,6 +89,8 @@ pub enum ClusterEvent {
     ReleasesChanged,
     /// The user wants to create deleted objects again.
     CreateAgain(Vec<Object>),
+    /// The user wants to change the chart or the values of a release.
+    UpgradeRelease(Box<ReleaseContent>),
     /// A context leads to another server than at the time of its selection, so the user
     /// must select it again.
     ServerChanged,

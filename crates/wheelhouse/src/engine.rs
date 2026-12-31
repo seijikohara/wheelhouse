@@ -11,8 +11,8 @@ use wheelhouse_core::{
     Action, Change, Changed, Cluster, ClusterVersion, Context, Control, DebugOptions, DrainOptions,
     DrainPlan, DrainProgress, Error, Event, ForwardStatus, KubeconfigSource, LogQuery, LogUpdate,
     Measurement, Namespaces, Object, ObjectRef, Permissions, Query, Release, ReleaseContent,
-    Releases, Resource, ResourceType, ReviewedChange, Revision, Row, Shell, ShellEnvironment,
-    ShellEvent, ShellOptions, Update, WindowSize,
+    ReleaseUpgrade, Releases, Resource, ResourceType, ReviewedChange, ReviewedUpgrade, Revision,
+    Row, Shell, ShellEnvironment, ShellEvent, ShellOptions, Update, WindowSize,
 };
 
 /// A stream that ends its work on drop.
@@ -124,6 +124,12 @@ pub trait Api: Send + Sync + 'static {
     fn has_helm(&self) -> bool;
     fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error>;
     fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error>;
+    fn preview_upgrade(
+        &self,
+        upgrade: &ReleaseUpgrade,
+        control: &Control,
+    ) -> Result<ReviewedUpgrade, Error>;
+    fn upgrade_release(&self, reviewed: &ReviewedUpgrade, control: &Control) -> Result<(), Error>;
 }
 
 /// Finds the clusters with the settings of the login shell.
@@ -339,5 +345,17 @@ impl Api for Cluster {
 
     fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
         self.uninstall_release(release, control)
+    }
+
+    fn preview_upgrade(
+        &self,
+        upgrade: &ReleaseUpgrade,
+        control: &Control,
+    ) -> Result<ReviewedUpgrade, Error> {
+        self.preview_upgrade(upgrade, control)
+    }
+
+    fn upgrade_release(&self, reviewed: &ReviewedUpgrade, control: &Control) -> Result<(), Error> {
+        self.upgrade_release(reviewed, control)
     }
 }

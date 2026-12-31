@@ -167,7 +167,7 @@ impl ClusterView {
                 }
             }
             // The window opens the dialog.
-            ClusterEvent::CreateAgain(_) => {}
+            ClusterEvent::CreateAgain(_) | ClusterEvent::UpgradeRelease(_) => {}
             // The comparison reports the servers of other contexts, too.
             ClusterEvent::ServerChanged if self.model.read(cx).api().is_some() => {}
             ClusterEvent::ServerChanged => {

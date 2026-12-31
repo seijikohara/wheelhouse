@@ -1103,6 +1103,108 @@ fn a_release_returns_to_an_earlier_revision(cx: &mut TestAppContext) {
     assert!(!app.has("uninstall"));
 }
 
+impl TestApp<'_> {
+    /// Opens the dialog for a new revision of the release `search`, and enters the
+    /// location of its chart.
+    fn open_upgrade(&mut self, location: &str) {
+        self.open("staging");
+        self.press("cmd-6");
+        self.press("end");
+        self.click("upgrade");
+        self.input(location);
+    }
+}
+
+#[gpui_kit::test]
+fn an_upgrade_shows_its_differences_first(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_upgrade("https://charts.example.com");
+    // The version is after the button for a folder.
+    app.press("tab");
+    app.press("tab");
+    app.press("cmd-a");
+    app.input("2.2.0");
+    app.press("tab");
+    app.press("cmd-a");
+    app.input("replicaCount: 9\n");
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    assert!(app.has("differences"));
+    let text = app.shown_in("explanation");
+    assert!(
+        text.starts_with("Helm replaces search 2.1.0 with search 2.2.0, and creates revision 5."),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("the hooks of the chart: Job/migrate."),
+        "{text}"
+    );
+    // The first key goes to the button that cancels, and the values stay.
+    assert!(app.has_focus("cancel-change"));
+    app.press("enter");
+    app.wait(Duration::from_secs(1));
+    assert!(app.calls().is_empty());
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls(), ["helm upgrade search 2.2.0"]);
+    assert!(!app.has("review-upgrade"));
+
+    // The next upgrade starts with the same location.
+    app.click("upgrade");
+    app.press("tab");
+    app.press("tab");
+    app.press("cmd-a");
+    app.press("backspace");
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    // An empty version selects the newest one.
+    assert_eq!(app.calls()[1..], ["helm upgrade search 30.0.0"]);
+    let id = app.context("staging").id();
+    let charts = app
+        .cx
+        .update(|cx| Settings::get(cx).contexts[&id].charts.clone());
+    assert_eq!(charts["shop/search"], "https://charts.example.com");
+}
+
+#[gpui_kit::test]
+fn an_upgrade_explains_its_problems(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_upgrade("charts/web");
+    app.press("enter");
+    let problem = app.shown_in("upgrade-problem");
+    assert!(problem.contains("starts with https://"), "{problem}");
+    app.press("cmd-a");
+    app.input("/charts/web");
+    let error = Error::NotPossible("Error: path \"/charts/web\" not found".to_owned());
+    app.engine
+        .staging
+        .fail("preview helm upgrade search", error);
+    app.press("enter");
+    app.wait(Duration::from_secs(1));
+    let problem = app.shown_in("upgrade-problem");
+    assert!(problem.contains("not found"), "{problem}");
+    // The app remembers only a location with a chart.
+    let id = app.context("staging").id();
+    let has_charts = app.cx.update(|cx| {
+        let context = Settings::get(cx).contexts.get(&id);
+        context.is_some_and(|context| !context.charts.is_empty())
+    });
+    assert!(!has_charts);
+    // A folder has no field for the version, so the next field contains the values.
+    app.press("tab");
+    app.press("tab");
+    app.input("a: 1\n");
+    app.click("cancel-upgrade");
+    assert!(app.has("stay"));
+    app.click("leave");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("review-upgrade"));
+}
+
 #[gpui_kit::test]
 fn the_releases_of_both_stores_are_in_the_list(cx: &mut TestAppContext) {
     let open = |forbidden: Option<&'static str>, cx: &mut TestAppContext| {
@@ -1155,6 +1257,8 @@ fn a_protected_cluster_keeps_its_releases(cx: &mut TestAppContext) {
     app.press("down");
     app.click("uninstall");
     assert!(!app.has("perform"));
+    app.click("upgrade");
+    assert!(!app.has("review-upgrade"));
 }
 
 #[gpui_kit::test]

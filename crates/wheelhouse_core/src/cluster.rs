@@ -15,7 +15,7 @@ use crate::{
     drain::{self, DrainOptions, DrainPlan, DrainProgress},
     engine::Engine,
     forward::{ForwardStatus, forward},
-    helm::{self, Release, ReleaseContent, Releases},
+    helm::{self, Release, ReleaseContent, ReleaseUpgrade, Releases, ReviewedUpgrade},
     logs::{LogQuery, LogUpdate, read_logs},
     object::Object,
     relations::{self, Event, Relatives},
@@ -483,7 +483,10 @@ impl Cluster {
     /// it fails. [`Error::Outdated`] means that another release has the name now.
     pub fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
         let command = helm::Command::RollBack(release);
-        self.run_helm(command, control)
+        self.run_helm(
+            command.run(self.connection(), &self.environment, &self.context),
+            control,
+        )
     }
 
     /// Deletes a Helm release and its objects with the command `helm`.
@@ -494,15 +497,58 @@ impl Cluster {
     /// it fails. [`Error::Outdated`] means that another release has the name now.
     pub fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
         let command = helm::Command::Uninstall(release);
-        self.run_helm(command, control)
+        self.run_helm(
+            command.run(self.connection(), &self.environment, &self.context),
+            control,
+        )
     }
 
-    fn run_helm(&self, command: helm::Command, control: &Control) -> Result<(), Error> {
+    /// Returns the effect of an upgrade of a Helm release without performing it. The
+    /// command `helm` reads the chart, and the API server checks the objects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context is protected, if `helm` is not installed, or if
+    /// it fails. [`Error::Outdated`] means that the release changed at the same time.
+    pub fn preview_upgrade(
+        &self,
+        upgrade: &ReleaseUpgrade,
+        control: &Control,
+    ) -> Result<ReviewedUpgrade, Error> {
+        let work = helm::preview(self.connection(), &self.environment, &self.context, upgrade);
+        self.run_helm(work, control)
+    }
+
+    /// Installs the reviewed version of a chart with the reviewed values. A
+    /// cancellation can leave the release in the state `pending-upgrade`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context is protected, if `helm` is not installed, or if
+    /// it fails. [`Error::Outdated`] means that the release changed after the review.
+    pub fn upgrade_release(
+        &self,
+        reviewed: &ReviewedUpgrade,
+        control: &Control,
+    ) -> Result<(), Error> {
+        let work = helm::upgrade(
+            self.connection(),
+            &self.environment,
+            &self.context,
+            reviewed,
+        );
+        self.run_helm(work, control)
+    }
+
+    fn run_helm<T>(
+        &self,
+        work: impl Future<Output = Result<T, Error>>,
+        control: &Control,
+    ) -> Result<T, Error> {
         // Helm does not use the connection of this crate, so it needs its own check.
         self.connection().protection.refuse()?;
         self.context.check_server()?;
-        let run = command.run(self.connection(), &self.environment, &self.context);
-        self.run(control, run)
+        self.run(control, work)
     }
 
     fn connection(&self) -> &Connection {
