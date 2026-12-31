@@ -10,7 +10,7 @@ use gpui_kit::{
         alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Editor, EditorState},
+        input::EditorState,
         v_flex,
     },
     div,
@@ -25,13 +25,12 @@ use crate::{
         proposal::Proposals,
         secret::{has_hidden_values, readable_yaml, restore_values},
     },
-    theme::CAPTION,
     ui::{
         dialogs::{
             leave,
             review::{self, Question},
         },
-        elements::{alert, caption, plain},
+        elements::{alert, caption, code_editor, plain},
     },
 };
 
@@ -221,11 +220,9 @@ impl Render for YamlView {
                 .pb_2()
         });
         v_flex().size_full().child(bar).children(problem).child(
-            div().flex_1().min_h_0().text_size(CAPTION).child(
-                Editor::new(&self.editor)
+            div().flex_1().min_h_0().child(
+                code_editor(&self.editor)
                     .readonly(!self.is_editing)
-                    .appearance(false)
-                    .h_full()
                     .aria_label("The YAML of the object"),
             ),
         )

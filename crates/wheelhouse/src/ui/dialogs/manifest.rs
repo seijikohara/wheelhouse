@@ -9,7 +9,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         dialog::{DialogFooter, DialogId},
         h_flex,
-        input::{Editor, EditorState},
+        input::EditorState,
         v_flex,
     },
     div, px,
@@ -26,8 +26,7 @@ use crate::{
         ClusterModel,
         secret::{has_hidden_values, readable_yaml, restore_values},
     },
-    theme::CAPTION,
-    ui::elements::{alert, paragraph, plain},
+    ui::elements::{alert, code_editor, paragraph, plain},
 };
 
 const WIDTH: f32 = 720.;
@@ -302,13 +301,7 @@ impl Render for ManifestDialog {
                     .border_1()
                     .border_color(cx.theme().border)
                     .overflow_hidden()
-                    .text_size(CAPTION)
-                    .child(
-                        Editor::new(&self.editor)
-                            .appearance(false)
-                            .h_full()
-                            .aria_label("The YAML of the objects"),
-                    ),
+                    .child(code_editor(&self.editor).aria_label("The YAML of the objects")),
             )
             .children(problem)
             .child(
