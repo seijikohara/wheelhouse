@@ -3,8 +3,7 @@
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context as ViewContext, Entity, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
         alert::AlertVariant,
@@ -38,6 +37,8 @@ use crate::{
 const WIDTH: f32 = 880.;
 const SEARCH_WIDTH: f32 = 240.;
 const ROW_HEIGHT: f32 = 52.;
+/// How much more a note shrinks than the name of the context.
+const NOTE_SHRINK: f32 = 1000.;
 
 pub struct ContextsPage {
     shell: WeakEntity<Shell>,
@@ -139,7 +140,6 @@ impl ContextsPage {
             .and_then(|values| Timestamp::from_second(values.used_at?).ok());
         let color = mark(usize::from(values.color(&id)), cx);
         let theme = cx.theme();
-        let (hover, active) = (theme.list_hover, theme.muted);
         let sign_in = match &context.program {
             Some(program) => format!("Signs in with {program}"),
             None => "Signs in with the kubeconfig".to_owned(),
@@ -154,71 +154,76 @@ impl ContextsPage {
             .into_iter()
             .chain(warning.map(str::to_owned));
         let label = label.collect::<Vec<_>>().join(", ");
-        h_flex()
-            .id(("context", index.0 * 10_000 + index.1))
-            .test_support()
-            .role(Role::Button)
-            .aria_label(label)
-            .focusable()
-            .tab_stop(true)
+        Button::new(("context", index.0 * 10_000 + index.1))
+            .ghost()
+            .accessibility_label(label)
+            .w_full()
             .h(px(ROW_HEIGHT))
             .px_3()
-            .gap_3()
-            .rounded(theme.radius)
-            .hover(|this| this.bg(hover))
-            .active(|this| this.bg(active))
-            .focus_visible(|this| this.bg(hover))
-            .child(div().flex_none().w_1().h_6().rounded_full().bg(color))
             .child(
-                v_flex()
-                    .flex_1()
+                h_flex()
+                    .w_full()
                     .min_w_0()
+                    .gap_3()
+                    .child(div().flex_none().w_1().h_6().rounded_full().bg(color))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .text_size(BODY)
+                                    .child(
+                                        div().truncate().font_medium().child(context.name.clone()),
+                                    )
+                                    .when(context.is_current, |this| {
+                                        let mut note = caption("default in the terminal", cx)
+                                            .min_w_0()
+                                            .truncate();
+                                        // The name is more important than the note, so the note shrinks first.
+                                        note.style().flex_shrink = Some(NOTE_SHRINK);
+                                        this.child(note)
+                                    })
+                                    .when_some(warning, |this, warning| {
+                                        this.child(no_verification_mark(cx))
+                                            .child(caption(warning, cx))
+                                    }),
+                            )
+                            .child(
+                                code(server, cx)
+                                    .truncate()
+                                    .text_size(CAPTION)
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    )
+                    .child(caption(sign_in, cx).w_48().flex_none())
                     .child(
                         h_flex()
-                            .gap_2()
-                            .text_size(BODY)
-                            .child(div().truncate().font_medium().child(context.name.clone()))
-                            .when(context.is_current, |this| {
-                                this.child(caption("default in the terminal", cx))
-                            })
-                            .when_some(warning, |this, warning| {
-                                this.child(no_verification_mark(cx))
-                                    .child(caption(warning, cx))
+                            .w_24()
+                            .flex_none()
+                            .gap_1()
+                            .when(is_protected, |this| {
+                                this.child(
+                                    Icon::new(IconName::Lock)
+                                        .xsmall()
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(caption("Protected", cx))
                             }),
                     )
                     .child(
-                        code(server, cx)
-                            .truncate()
-                            .text_size(CAPTION)
-                            .text_color(theme.muted_foreground),
-                    ),
-            )
-            .child(caption(sign_in, cx).w_48().flex_none())
-            .child(
-                h_flex()
-                    .w_24()
-                    .flex_none()
-                    .gap_1()
-                    .when(is_protected, |this| {
-                        this.child(
-                            Icon::new(IconName::Lock)
-                                .xsmall()
-                                .text_color(theme.muted_foreground),
+                        caption(
+                            used_at.map_or_else(
+                                || "Not used yet".to_owned(),
+                                |time| format::ago(time, Timestamp::now()),
+                            ),
+                            cx,
                         )
-                        .child(caption("Protected", cx))
-                    }),
-            )
-            .child(
-                caption(
-                    used_at.map_or_else(
-                        || "Not used yet".to_owned(),
-                        |time| format::ago(time, Timestamp::now()),
+                        .w_24()
+                        .flex_none()
+                        .text_right(),
                     ),
-                    cx,
-                )
-                .w_24()
-                .flex_none()
-                .text_right(),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(context.clone(), window, cx);

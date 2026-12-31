@@ -183,6 +183,7 @@ fn render_node(
         node.object.kind.clone()
     };
     let (hover, active) = (theme.list_hover, theme.muted);
+    // A `Button` has no place for the state in its border. A missing object is not a button.
     v_flex()
         .id(format!("node-{row}-{column}"))
         .test_support()

@@ -2316,10 +2316,34 @@ fn a_secret_shows_its_value_only_while_the_button_is_down(cx: &mut TestAppContex
             details.shown_value().map(str::to_owned)
         })
     };
-    assert!(app.has(("show-value", 0_usize)));
-    app.click(("show-value", 0_usize));
-    // The click ended, so the value is hidden again.
     assert_eq!(shown(&app), None);
+    let mut center = Default::default();
+    app.act(|window, cx| {
+        window.render_frame(cx);
+        center = window.find(("show-value", 0_usize)).bounds().center();
+        window.pointer_down(center, MouseButton::Left, cx);
+    });
+    assert!(shown(&app).is_some());
+    app.act(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
+    assert_eq!(shown(&app), None);
+}
+
+#[gpui_kit::test]
+fn a_copy_button_copies_a_command_that_changed_after_the_last_copy(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.show_tab(app.pod("api"), DetailTab::Shell);
+    let copied = |app: &mut TestApp<'_>| {
+        app.click("copy-exec");
+        let copied = app.cx.read_from_clipboard().and_then(|item| item.text());
+        copied.unwrap()
+    };
+    let first = copied(&mut app);
+    app.click_name("Program");
+    app.input("zsh");
+    let second = copied(&mut app);
+    assert_ne!(first, second);
+    assert!(second.contains("zsh"), "{second}");
 }
 
 #[gpui_kit::test]

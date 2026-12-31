@@ -146,7 +146,12 @@ impl LogView {
                 .items_center()
                 .gap_1p5()
                 .text_color(color)
-                .child(div().size(px(MARK)).rounded_sm().bg(source_color))
+                .child(
+                    div()
+                        .size(px(MARK))
+                        .rounded(theme.radius / 3.)
+                        .bg(source_color),
+                )
                 .child(div().w(rems(width)).child(source_name))
                 .tooltip(move |window, cx| {
                     Tooltip::new(format!("{} in {}", source.container, source.pod))

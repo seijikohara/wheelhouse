@@ -42,6 +42,7 @@ const INDENT: f32 = 28.;
 /// Returns the row of a table with a field and its two values.
 fn row(field: impl IntoElement, left: impl IntoElement, right: impl IntoElement) -> Div {
     let value = |content: AnyElement| div().flex_1().min_w_0().child(content);
+    // A `Table` cannot contain objects that open and close below one header.
     h_flex()
         .items_start()
         .gap_3()

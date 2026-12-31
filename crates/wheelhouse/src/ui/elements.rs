@@ -1,6 +1,9 @@
 //! Small elements that several parts of the window share.
 
-use std::ops::Range;
+use std::{
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    ops::Range,
+};
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, Entity, HighlightStyle, Hsla,
@@ -11,6 +14,7 @@ use gpui_kit::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         alert::{Alert, AlertVariant},
         button::{Button, ButtonVariants as _},
+        clipboard::Clipboard,
         description_list::DescriptionList,
         empty::{
             Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
@@ -338,10 +342,7 @@ pub fn commands(id: impl Into<ElementId>, lines: &[String], cx: &App) -> Div {
                         .children(words)
                 })),
         )
-        .child(
-            icon_button(id, IconName::Copy, "Copy the command")
-                .on_click(move |_, window, cx| copy(text.clone(), "the command", window, cx)),
-        )
+        .child(copy_button(id, text, "the command"))
 }
 
 /// Shows an important state. The text must also name the state.
@@ -552,10 +553,36 @@ pub fn closing_tab(
         .suffix(h_flex().flex_none().gap_1p5().children(marks).child(close))
 }
 
+/// Returns a button that copies `text`, and confirms the copy.
+pub fn copy_button(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    name: &'static str,
+) -> impl IntoElement {
+    let text = text.into();
+    let label = format!("Copy {name}");
+    // After a click, the component ignores clicks for two seconds. A button at the same
+    // place with another text must not share the state.
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    div().id(("copy", hasher.finish())).flex_none().child(
+        Clipboard::new(id)
+            .small()
+            .value(text)
+            .tooltip(label.clone())
+            .accessibility_label(label)
+            .on_copied(move |_, window, cx| confirm_copy(name, window, cx)),
+    )
+}
+
 /// Copies a text, and confirms the copy.
 pub fn copy(text: impl Into<String>, name: &str, window: &mut Window, cx: &mut App) {
-    struct Copied;
     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    confirm_copy(name, window, cx);
+}
+
+fn confirm_copy(name: &str, window: &mut Window, cx: &mut App) {
+    struct Copied;
     window.push_notification(
         Notification::new()
             .id::<Copied>()

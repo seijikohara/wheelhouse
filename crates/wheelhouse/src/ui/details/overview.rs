@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _,
+    ParentElement as _, SharedString, Styled as _, TestSupportExt as _,
+    base::Link,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
@@ -32,7 +32,7 @@ use crate::{
     },
     theme::{BODY, CAPTION, severity_color},
     ui::elements::{
-        Fact, banner, caption, code, copy, disclosure, fact, facts, heading, icon_button, load_bar,
+        Fact, banner, caption, code, copy_button, disclosure, fact, facts, heading, load_bar,
         prose, state_shape,
     },
 };
@@ -55,8 +55,7 @@ fn text_fact(name: &'static str, value: &str) -> Option<Fact> {
 
 /// Shows the name of an object. A click opens its details.
 ///
-/// The component `Link` opens an address in the browser, and a link to an object changes
-/// the page of the window.
+/// The styled `Link` has no role and no Tab stop, so the link uses the unstyled one.
 pub fn object_link(
     id: impl Into<gpui_kit::ElementId>,
     object: Option<ObjectRef>,
@@ -70,13 +69,8 @@ pub fn object_link(
     };
     let model = model.clone();
     let color = cx.theme().link;
-    div()
-        .id(id)
-        .test_support()
-        .role(Role::Link)
-        .aria_label(label.clone())
-        .focusable()
-        .tab_stop(true)
+    let link = Link::new("link")
+        .accessibility_label(label.clone())
         .max_w_full()
         .min_h_6()
         .py_0p5()
@@ -89,11 +83,18 @@ pub fn object_link(
         .hover(|this| this.underline())
         .focus_visible(|this| this.underline())
         .child(label)
-        .on_click(move |_, _, cx| {
+        .on_activate(move |_, _, cx| {
             model.update(cx, |model, cx| {
                 model.show(Destination::Object(object.clone(), DetailTab::Overview), cx);
             });
-        })
+        });
+    // The link itself is invisible for the tests.
+    div()
+        .id(id)
+        .test_support()
+        .min_w_0()
+        .max_w_full()
+        .child(link)
         .into_any_element()
 }
 
@@ -627,17 +628,11 @@ impl DetailsPanel {
                             .text_size(CAPTION)
                             .line_clamp(4),
                     )
-                    .child(
-                        icon_button(
-                            SharedString::from(format!("copy-{title}-{index}")),
-                            IconName::Copy,
-                            "Copy",
-                        )
-                        .xsmall()
-                        .on_click(move |_, window, cx| {
-                            copy(copied.clone(), "the value", window, cx)
-                        }),
-                    )
+                    .child(copy_button(
+                        SharedString::from(format!("copy-{title}-{index}")),
+                        copied,
+                        "the value",
+                    ))
             });
         Some(
             Collapsible::new()

@@ -129,6 +129,7 @@ impl Render for NamespacePicker {
             let label = SharedString::from(name.clone());
             let theme = cx.theme();
             let hover = theme.list_hover;
+            // The row contains a check box, so the row cannot be a `Button`.
             h_flex()
                 .id(("namespace", index))
                 .role(Role::Button)
