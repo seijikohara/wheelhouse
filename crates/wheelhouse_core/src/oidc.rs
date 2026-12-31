@@ -80,6 +80,16 @@ struct State {
 
 type Renewal = Shared<BoxFuture<'static, Result<IdToken, Error>>>;
 
+/// The time for which a caller needs a token.
+#[derive(Clone, Copy)]
+pub(crate) enum Life {
+    /// The token lasts at least for the time.
+    AtLeast(SignedDuration),
+    /// The provider gives a new token, so its life is as long as possible. After a failure
+    /// of the renewal, the caller gets the present token until its end.
+    Longest,
+}
+
 /// A token for the API server. The type has no debug output.
 #[derive(Clone)]
 pub(crate) struct IdToken {
@@ -104,8 +114,17 @@ impl IdToken {
         })
     }
 
-    fn lasts(&self, time: SignedDuration) -> bool {
+    /// Returns whether the token lasts at least for a time.
+    pub fn lasts(&self, time: SignedDuration) -> bool {
         self.expires_at > Timestamp::now() + time
+    }
+
+    /// Returns whether a caller can use the token without a renewal.
+    fn has(&self, life: Life) -> bool {
+        match life {
+            Life::AtLeast(time) => self.lasts(time),
+            Life::Longest => false,
+        }
     }
 }
 
@@ -189,12 +208,12 @@ impl OidcUser {
 }
 
 impl Settings {
-    /// Returns a token that lasts at least for a time, and renews it before if necessary.
-    /// The provider decides the life of a new token, so it can be shorter.
+    /// Returns a token for a time, and renews it before if necessary. The provider decides the
+    /// life of a new token, so it can be shorter.
     ///
     /// All connections of the user share the tokens until the kubeconfig contains another
     /// refresh token.
-    pub async fn token(self, time: SignedDuration) -> Result<IdToken, Error> {
+    pub async fn token(self, life: Life) -> Result<IdToken, Error> {
         let known = self.id_token()?;
         let Some(key) = self.key() else {
             // Nothing can replace the token, so its rest must be sufficient.
@@ -208,7 +227,7 @@ impl Settings {
                 ))),
             };
         };
-        Session::of(key).token(self, known, time).await
+        Session::of(key).token(self, known, life).await
     }
 }
 
@@ -229,23 +248,23 @@ impl Session {
         sessions.entry(key).or_insert_with(create).clone()
     }
 
-    /// Returns a token that lasts for a time. `known` is the token in the kubeconfig, which
-    /// another program can renew. The renewal continues if the caller drops the future.
+    /// Returns a token for a time. `known` is the token in the kubeconfig, which another
+    /// program can renew. The renewal continues if the caller drops the future.
     async fn token(
         self: Arc<Self>,
         settings: Settings,
         known: Option<IdToken>,
-        time: SignedDuration,
+        life: Life,
     ) -> Result<IdToken, Error> {
-        let renewal = {
+        let (newest, renewal) = {
             let mut state = self.state();
             let tokens = [state.id_token.clone(), known];
             let newest = tokens
                 .into_iter()
                 .flatten()
                 .max_by_key(|token| token.expires_at);
-            if let Some(token) = newest.filter(|token| token.lasts(time)) {
-                return Ok(token);
+            if let Some(token) = newest.as_ref().filter(|token| token.has(life)) {
+                return Ok(token.clone());
             }
             // A renewal with a result here ended without a change of the state.
             let running = state.renewal.take();
@@ -254,9 +273,20 @@ impl Session {
                 Some(renewal) => renewal,
                 None => self.clone().start_renewal(settings, &state)?,
             };
-            state.renewal.insert(renewal).clone()
+            (newest, state.renewal.insert(renewal).clone())
         };
-        renewal.await
+        let result = renewal.await;
+        match (life, newest) {
+            (Life::Longest, Some(token)) if token.lasts(SignedDuration::ZERO) => {
+                result.or_else(|error| {
+                    log::warn!(
+                        "The present token stays in use, because its renewal failed: {error}"
+                    );
+                    Ok(token)
+                })
+            }
+            _ => result,
+        }
     }
 
     fn start_renewal(self: Arc<Self>, settings: Settings, state: &State) -> Result<Renewal, Error> {
@@ -322,6 +352,7 @@ mod tests {
     use std::{
         env, fs,
         io::{BufReader, Write as _},
+        mem,
         net::TcpListener,
         path::{Path, PathBuf},
         process::Command,
@@ -385,6 +416,10 @@ mod tests {
         bodies: Arc<Mutex<Vec<String>>>,
         /// The time between a request for a token and its answer.
         delay: Arc<Mutex<Duration>>,
+        /// The time in seconds when the next token expires. The later ones never expire.
+        next_expiry: Arc<Mutex<i64>>,
+        /// The status of the answers that contain no token.
+        failure: Arc<Mutex<Option<u16>>>,
     }
 
     impl Provider {
@@ -411,11 +446,15 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("https://{}", listener.local_addr().unwrap());
         let (bodies, delay) = (Arc::<Mutex<_>>::default(), Arc::<Mutex<_>>::default());
+        let next_expiry = Arc::new(Mutex::new(first_expiry));
+        let failure = Arc::<Mutex<_>>::default();
         let endpoint = format!("{address}/token");
         let provider = Provider {
             address,
             bodies: Arc::clone(&bodies),
             delay: Arc::clone(&delay),
+            next_expiry: Arc::clone(&next_expiry),
+            failure: Arc::clone(&failure),
         };
         thread::spawn(move || {
             let mut count = 0;
@@ -434,18 +473,20 @@ mod tests {
                     bodies.lock().unwrap().push(body);
                     let delay = *delay.lock().unwrap();
                     thread::sleep(delay);
-                    match is_next {
-                        true => {
+                    let failure = *failure.lock().unwrap();
+                    match (failure, is_next) {
+                        (Some(code), _) => (code, json!({})),
+                        (None, true) => {
                             count += 1;
                             let refresh_token = format!("refresh-{}", count + 1);
-                            let expiry = if count == 1 { first_expiry } else { FOREVER };
+                            let expiry = mem::replace(&mut *next_expiry.lock().unwrap(), FOREVER);
                             let id_token = token(&count.to_string(), expiry);
                             (
                                 200,
                                 json!({"id_token": id_token, "refresh_token": refresh_token}),
                             )
                         }
-                        false => (400, json!({"error": "invalid_grant hunter2"})),
+                        (None, false) => (400, json!({"error": "invalid_grant hunter2"})),
                     }
                 };
                 let answer = answer.to_string();
@@ -627,16 +668,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn helm_gets_a_token_that_lasts() {
-        let Some(folder) = certificates("helm_gets_a_token_that_lasts") else {
-            return;
-        };
-        // The first token is sufficient for a request, but not for an upgrade.
-        let soon = Timestamp::now().as_second() + 120;
-        let provider = start_provider(&folder, soon);
+    /// Starts a server with a release. `helm` always fails, and records its token and its
+    /// arguments.
+    fn start_server_with_helm() -> FakeServer {
         let server = helm::tests::server(&[]);
-        // The program shows the token in its message, which must not reach the user.
         helm::tests::write_program(
             &server,
             "cd \"$(dirname \"$0\")\"\n\
@@ -644,28 +679,117 @@ mod tests {
              printf '%s' \"$*\" > arguments\n\
              echo \"token $HELM_KUBETOKEN\" >&2\nexit 1",
         );
-        let recorded = |name: &str| fs::read_to_string(server.folder.path().join(name)).unwrap();
-        let uninstall = |cluster: &Cluster| {
-            let control = Control::default();
-            let releases = cluster.releases(&Namespaces::All, &control).unwrap();
-            let result = cluster.uninstall_release(&releases.releases[0], &control);
-            result.unwrap_err().to_string()
+        server
+    }
+
+    /// Returns what the last run of `helm` recorded.
+    fn recorded(server: &FakeServer, name: &str) -> Option<String> {
+        fs::read_to_string(server.folder.path().join(name)).ok()
+    }
+
+    fn uninstall(cluster: &Cluster, accepted_end: Option<Timestamp>) -> Error {
+        let control = Control::default();
+        let releases = cluster.releases(&Namespaces::All, &control).unwrap();
+        let release = &releases.releases[0];
+        let result = cluster.uninstall_release(release, accepted_end, &control);
+        result.unwrap_err()
+    }
+
+    #[test]
+    fn each_change_by_helm_gets_a_new_token() {
+        let Some(folder) = certificates("each_change_by_helm_gets_a_new_token") else {
+            return;
         };
+        // The first token is sufficient for a change that starts now.
+        let later = Timestamp::now().as_second() + 3600;
+        let provider = start_provider(&folder, later);
+        let server = start_server_with_helm();
         log_messages();
         let cluster = server.connect_as(&user(&provider, "refresh-1"));
-        assert_eq!(read(&cluster, &server), Ok(token("1", soon)));
-        let message = uninstall(&cluster);
-        assert_eq!(recorded("token"), token("2", FOREVER));
-        for text in [message, recorded("arguments"), log_messages()] {
+        assert_eq!(read(&cluster, &server), Ok(token("1", later)));
+        // The program shows the token in its message, which must not reach the user.
+        let message = uninstall(&cluster, None).to_string();
+        assert_eq!(recorded(&server, "token"), Some(token("2", FOREVER)));
+        for text in [
+            message,
+            recorded(&server, "arguments").unwrap(),
+            log_messages(),
+        ] {
             assert!(!text.contains(".signature"), "{text}");
         }
+        uninstall(&cluster, None);
+        assert_eq!(recorded(&server, "token"), Some(token("3", FOREVER)));
         // The connection uses the same session.
-        uninstall(&cluster);
-        assert_eq!(provider.requests(), 2);
+        assert_eq!(provider.requests(), 3);
 
         // Another user needs no variable.
-        uninstall(&server.connect_as(&json!({"token": "hunter2"})));
-        assert_eq!(recorded("token"), "unset");
+        let cluster = server.connect_as(&json!({"token": "hunter2"}));
+        uninstall(&cluster, None);
+        assert_eq!(recorded(&server, "token").as_deref(), Some("unset"));
+    }
+
+    #[test]
+    fn helm_uses_the_present_token_if_the_renewal_fails() {
+        let Some(folder) = certificates("helm_uses_the_present_token_if_the_renewal_fails") else {
+            return;
+        };
+        let later = Timestamp::now().as_second() + 3600;
+        let provider = start_provider(&folder, later);
+        let server = start_server_with_helm();
+        let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        *provider.failure.lock().unwrap() = Some(500);
+        let error = uninstall(&cluster, None);
+        assert!(matches!(error, Error::Command { .. }), "{error:?}");
+        assert_eq!(recorded(&server, "token"), Some(token("1", later)));
+        assert_eq!(provider.requests(), 2);
+
+        // Without the rest of a token, the failure of the renewal is the reason.
+        *provider.failure.lock().unwrap() = None;
+        *provider.next_expiry.lock().unwrap() = 1;
+        assert_eq!(
+            uninstall(&cluster, None),
+            Error::SignInEnds(Timestamp::from_second(1).unwrap())
+        );
+        *provider.failure.lock().unwrap() = Some(500);
+        let error = uninstall(&cluster, None);
+        assert!(matches!(error, Error::Authentication { .. }), "{error:?}");
+    }
+
+    #[test]
+    fn the_user_must_accept_the_near_end_of_the_sign_in() {
+        let Some(folder) = certificates("the_user_must_accept_the_near_end_of_the_sign_in") else {
+            return;
+        };
+        let provider = start_provider(&folder, FOREVER);
+        let server = start_server_with_helm();
+        let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        let end = |minutes: i64| Timestamp::now().as_second() + 60 * minutes;
+        let time = |end: i64| Timestamp::from_second(end).unwrap();
+        let first = end(14);
+        *provider.next_expiry.lock().unwrap() = first;
+        assert_eq!(uninstall(&cluster, None), Error::SignInEnds(time(first)));
+        assert_eq!(recorded(&server, "token"), None, "helm ran");
+        // The provider gives a later end for the next attempt.
+        let error = uninstall(&cluster, Some(time(first)));
+        assert!(matches!(error, Error::Command { .. }), "{error:?}");
+        assert_eq!(recorded(&server, "token"), Some(token("3", FOREVER)));
+
+        // The accepted end stays the same if the next renewal fails.
+        let second = end(10);
+        *provider.next_expiry.lock().unwrap() = second;
+        assert_eq!(uninstall(&cluster, None), Error::SignInEnds(time(second)));
+        *provider.failure.lock().unwrap() = Some(500);
+        let error = uninstall(&cluster, Some(time(second)));
+        assert!(matches!(error, Error::Command { .. }), "{error:?}");
+        assert_eq!(recorded(&server, "token"), Some(token("4", second)));
+
+        // The user did not see an earlier end.
+        *provider.failure.lock().unwrap() = None;
+        let third = end(5);
+        *provider.next_expiry.lock().unwrap() = third;
+        let error = uninstall(&cluster, Some(time(second)));
+        assert_eq!(error, Error::SignInEnds(time(third)));
+        assert_eq!(recorded(&server, "token"), Some(token("4", second)));
     }
 
     #[test]

@@ -117,6 +117,21 @@ impl ReviewDialog {
         Some(render_lines("review-checks", lines, has_refusal, cx))
     }
 
+    /// Shows the end of the sign-in, and how to start the change despite it.
+    pub(super) fn render_sign_in_end(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (end, change) = (self.sign_in_end?, self.helm_change()?);
+        let button = &self.proposal.as_ref()?.button;
+        let lines = vec![
+            format!("The sign-in ends at {}", format::time_of_day(end)),
+            change.result_of_sign_in_end(),
+            format!(
+                "The {} did not start. To start it, click {button} again",
+                change.noun()
+            ),
+        ];
+        Some(render_lines("sign-in-end", lines, true, cx))
+    }
+
     /// Shows what the user must know about a manifest that the cluster accepts.
     pub(super) fn render_notices(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let Preview::Ready(reviewed) = &self.preview else {

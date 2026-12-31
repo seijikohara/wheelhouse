@@ -21,6 +21,7 @@ use gpui_kit::{
     },
     px,
 };
+use jiff::Timestamp;
 use wheelhouse_core::{Changed, Control, DrainProgress, Error, Object, ReviewedChange};
 
 use outcome::{Failure, Outcome, is_unconfirmed, perform_each, possible_changes};
@@ -96,6 +97,11 @@ struct ReviewDialog {
     /// The expected effects of the changes that failed, but that can be in effect. The next
     /// attempt finds these objects with their new content.
     possible: Vec<Changed>,
+    /// The end of the sign-in during the next change by Helm. The user accepts the time with
+    /// another click.
+    sign_in_end: Option<Timestamp>,
+    /// Disables the button for [`PAUSE_AFTER_FAILURE`].
+    pause: Option<Task<()>>,
     /// Ends the work of the present change.
     control: Control,
     /// Whether the user stopped a change by Helm that did not end yet.
@@ -281,6 +287,8 @@ impl ReviewDialog {
             done: 0,
             changed: Vec::new(),
             possible: Vec::new(),
+            sign_in_end: None,
+            pause: None,
             control: Control::default(),
             is_stopping: false,
             stop_question: None,
@@ -628,6 +636,23 @@ impl ReviewDialog {
         false
     }
 
+    /// Shows the end of the sign-in after an attempt that changed nothing.
+    fn ask_about_sign_in(&mut self, end: Timestamp, window: &mut Window, cx: &mut Context<Self>) {
+        self.state = State::Open;
+        self.sign_in_end = Some(end);
+        // The user did not see the time at the first click.
+        self.pause = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PAUSE_AFTER_FAILURE).await;
+            // The dialog can be closed.
+            let _ = this.update(cx, |this, cx| {
+                this.pause = None;
+                cx.notify();
+            });
+        }));
+        self.cancel_focus.focus(window, cx);
+        cx.notify();
+    }
+
     /// Keeps the changes that are left, so the user can try them again.
     fn fail(&mut self, outcome: Outcome<Vec<Changed>>, cx: &mut Context<Self>) {
         let Some(proposal) = self.proposal.take() else {
@@ -699,6 +724,7 @@ impl ReviewDialog {
             && is_reviewed
             && self.obstacle(cx).is_none()
             && self.question.is_complete()
+            && self.pause.is_none()
             && matches!(self.state, State::Open | State::Failed(_))
     }
 
@@ -734,7 +760,7 @@ impl ReviewDialog {
         let running = model.update(cx, |model, cx| {
             model.begin_change(helm, control.clone(), cx)
         });
-        let reviewed = this.update(cx, |this, cx| {
+        let (reviewed, accepted_end) = this.update(cx, |this, cx| {
             this.end_requests();
             this.control = control.clone();
             this.state = State::Working(None);
@@ -744,7 +770,7 @@ impl ReviewDialog {
                 Preview::Ready(reviewed) => reviewed.into(),
                 Preview::Nothing | Preview::Waiting | Preview::Failed(_) => Arc::default(),
             };
-            this.attempt.clone()
+            (this.attempt.clone(), this.sign_in_end.take())
         });
         let (sender, mut reports) = futures_channel::mpsc::unbounded();
         let work = cx.background_spawn(async move {
@@ -757,13 +783,13 @@ impl ReviewDialog {
                     }))
                 }
                 Work::RollBackRelease(release) => {
-                    Outcome::of(api.roll_back_release(release, &control))
+                    Outcome::of(api.roll_back_release(release, accepted_end, &control))
                 }
                 Work::UninstallRelease(release) => {
-                    Outcome::of(api.uninstall_release(release, &control))
+                    Outcome::of(api.uninstall_release(release, accepted_end, &control))
                 }
                 Work::UpgradeRelease { reviewed, .. } => {
-                    Outcome::of(api.upgrade_release(reviewed, &control))
+                    Outcome::of(api.upgrade_release(reviewed, accepted_end, &control))
                 }
             }
         });
@@ -809,6 +835,12 @@ fn finish(
         let changed = outcome.results.into_iter().flatten();
         view.update(cx, |this, _| this.changed.extend(changed));
         complete(view, window, cx);
+        return;
+    }
+    if let [(_, Error::SignInEnds(end))] = *outcome.errors
+        && view.read(cx).dialog.is_some()
+    {
+        view.update(cx, |this, cx| this.ask_about_sign_in(end, window, cx));
         return;
     }
     let mut errors = outcome.errors.iter().map(|(_, error)| error);

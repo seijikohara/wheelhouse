@@ -2,12 +2,14 @@
 
 use std::{fmt, path::PathBuf, str::FromStr};
 
+use jiff::Timestamp;
 use serde_json::Value;
 
 use super::{
-    Call, Program, Release, ReleaseContent, content, folder, history, read_content, read_release,
+    Call, Program, REVIEW_LIFE, Release, ReleaseContent, change_token, content, folder, history,
+    read_content, read_release,
 };
-use crate::{Context, Error, ShellEnvironment, connection::Connection};
+use crate::{Context, Error, ShellEnvironment, connection::Connection, oidc::Life};
 
 const REGISTRY: &str = "oci://";
 const REPOSITORIES: [&str; 2] = ["https://", "http://"];
@@ -203,7 +205,8 @@ pub(crate) async fn preview(
     let before = content(connection, &newest).await?;
     let version = upgrade.version.as_deref();
     let call = call(upgrade, version, &["--dry-run=server", "--output=json"])?;
-    let program = call.prepare(connection, context).await?;
+    let token = connection.program_token(Life::AtLeast(REVIEW_LIFE)).await?;
+    let program = call.prepare(context, token)?;
     // A change during the review then differs from the digest.
     let folder_digest = folder_digest(&upgrade.location).await?;
     let output = program.run(environment).await?;
@@ -232,11 +235,13 @@ pub(crate) async fn preview(
     })
 }
 
-/// Prepares an upgrade. The caller must check the protection of the context.
+/// Prepares an upgrade. The caller must check the protection of the context. See
+/// [`change_token`] for `accepted_end`.
 pub(crate) async fn prepare_upgrade<'a>(
     connection: &Connection,
     context: &Context,
     reviewed: &'a ReviewedUpgrade,
+    accepted_end: Option<Timestamp>,
 ) -> Result<Program<'a>, Error> {
     let before = &reviewed.before.release;
     let present = newest(connection, before).await?;
@@ -246,7 +251,8 @@ pub(crate) async fn prepare_upgrade<'a>(
     // A repository can have a newer version now.
     let version = Some(&*reviewed.after.release.chart_version);
     let call = call(&reviewed.upgrade, version, &[])?;
-    let program = call.prepare(connection, context).await?;
+    let token = change_token(connection, accepted_end).await?;
+    let program = call.prepare(context, token)?;
     // The comparison is the last step, because the preparation can wait for a new token.
     let location = &reviewed.upgrade.location;
     if folder_digest(location).await? != reviewed.folder_digest {
@@ -393,7 +399,7 @@ mod tests {
             let review =
                 format!("upgrade {start} --dry-run=server --output=json {options}{end} {chart}\n");
             assert_eq!(read(&server, "calls"), review);
-            cluster.upgrade_release(&reviewed, &control).unwrap();
+            cluster.upgrade_release(&reviewed, None, &control).unwrap();
             let change = format!("upgrade {start} {options}--version=1.3.0 {end} {chart}\n");
             assert_eq!(read(&server, "calls"), review + &change);
             assert_eq!(read(&server, "input"), "token: hunter2\n");
@@ -410,7 +416,7 @@ mod tests {
         let folder = write_chart(&server, "my web");
         let upgrade = upgrade(&cluster, &folder, Some("9.9.9"));
         let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
-        cluster.upgrade_release(&reviewed, &control).unwrap();
+        cluster.upgrade_release(&reviewed, None, &control).unwrap();
         let calls = read(&server, "calls");
         assert!(!calls.contains("--version"), "{calls}");
         assert!(calls.ends_with(&format!("-- demo {folder}\n")), "{calls}");
@@ -428,14 +434,16 @@ mod tests {
         let template = std::path::Path::new(&folder).join("templates/web.yaml");
         // The version of the chart and the length of the file stay the same.
         fs::write(&template, "kind: Ingress\n").unwrap();
-        let error = cluster.upgrade_release(&reviewed, &control).unwrap_err();
+        let error = cluster
+            .upgrade_release(&reviewed, None, &control)
+            .unwrap_err();
         assert!(matches!(error, Error::Outdated(_)), "{error:?}");
         assert!(error.to_string().contains(&folder), "{error}");
         assert_eq!(read(&server, "calls"), calls, "helm did not run");
 
         // Another review shows the new content.
         let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
-        cluster.upgrade_release(&reviewed, &control).unwrap();
+        cluster.upgrade_release(&reviewed, None, &control).unwrap();
     }
 
     #[test]
@@ -454,11 +462,11 @@ mod tests {
             let mut old = reviewed.clone();
             old.before.release.revision = revision;
             old.before.release.uid = uid.to_owned();
-            let error = cluster.upgrade_release(&old, &control);
+            let error = cluster.upgrade_release(&old, None, &control);
             assert!(matches!(error, Err(Error::Outdated(_))), "{error:?}");
         }
         cluster.set_protected(true);
-        let error = cluster.upgrade_release(&reviewed, &control);
+        let error = cluster.upgrade_release(&reviewed, None, &control);
         assert!(matches!(error, Err(Error::Protected(_))), "{error:?}");
         assert!(cluster.preview_upgrade(&upgrade, &control).is_err());
         assert_eq!(read(&server, "calls"), calls);
@@ -514,9 +522,9 @@ mod tests {
         let release = &upgrade.release;
         type Change<'a> = &'a (dyn Fn(&Control) -> Result<(), Error> + Sync);
         let changes: [Change; 3] = [
-            &|control| cluster.upgrade_release(&reviewed, control),
-            &|control| cluster.roll_back_release(release, control),
-            &|control| cluster.uninstall_release(release, control),
+            &|control| cluster.upgrade_release(&reviewed, None, control),
+            &|control| cluster.roll_back_release(release, None, control),
+            &|control| cluster.uninstall_release(release, None, control),
         ];
         for (index, change) in changes.into_iter().enumerate() {
             let control = Control::default();

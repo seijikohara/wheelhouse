@@ -3,6 +3,7 @@
 use std::{fmt, io, path::PathBuf};
 
 use http::StatusCode;
+use jiff::Timestamp;
 use kube::{client::AuthError, core::Status};
 use serde_json::Value;
 
@@ -62,6 +63,10 @@ pub enum Error {
         /// The explanation of the program.
         message: ProgramMessage,
     },
+    /// The sign-in of the user ends soon, and `helm` cannot renew it. The change did not run.
+    /// To run it, call the function again with the time after the user accepted it.
+    #[error("The sign-in ends at {0}, and Helm cannot renew it. The change did not run")]
+    SignInEnds(Timestamp),
     /// The API server does not know the user.
     #[error("The cluster rejected your credentials. Sign in again, and then reconnect")]
     Unauthorized,

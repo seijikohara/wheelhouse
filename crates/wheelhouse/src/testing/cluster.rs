@@ -53,6 +53,8 @@ struct State {
     copied_releases: Vec<&'static str>,
     /// The errors of the next changes by the text of the call.
     failures: HashMap<String, Error>,
+    /// The end of the sign-in, if Helm cannot renew it.
+    sign_in_end: Option<Timestamp>,
     /// The answers to the checks of a deletion or of an eviction by the name of the object.
     checks: HashMap<String, Check>,
     /// What the user must know about the next manifests.
@@ -170,6 +172,11 @@ impl InventedCluster {
         lock(&self.state).failures.insert(call.to_owned(), error);
     }
 
+    /// Ends the sign-in at a time that the user must accept before a change by Helm.
+    pub fn end_sign_in_at(&self, end: Timestamp) {
+        lock(&self.state).sign_in_end = Some(end);
+    }
+
     /// Selects the answer to the check of a deletion or of an eviction.
     pub fn answer_check(&self, name: &str, check: Check) {
         lock(&self.state).checks.insert(name.to_owned(), check);
@@ -265,6 +272,15 @@ impl InventedCluster {
             Err(Error::Canceled)
         } else {
             Ok(())
+        }
+    }
+
+    /// Fails before a change by Helm if the user did not accept the end of the sign-in.
+    fn check_sign_in(&self, accepted_end: Option<Timestamp>) -> Result<(), Error> {
+        let end = lock(&self.state).sign_in_end;
+        match end.filter(|end| accepted_end.is_none_or(|accepted| *end < accepted)) {
+            Some(end) => Err(Error::SignInEnds(end)),
+            None => Ok(()),
         }
     }
 
@@ -992,16 +1008,28 @@ impl Api for InventedCluster {
         true
     }
 
-    fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
+    fn roll_back_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         self.check_change(control)?;
+        self.check_sign_in(accepted_end)?;
         let call = format!("helm rollback {} {}", release.name, release.revision);
         self.call(call.clone());
         let failure = lock(&self.state).failures.remove(&call);
         failure.map_or(Ok(()), Err)
     }
 
-    fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
+    fn uninstall_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         self.check_change(control)?;
+        self.check_sign_in(accepted_end)?;
         let call = format!("helm uninstall {}", release.name);
         self.call(call.clone());
         let failure = lock(&self.state).failures.remove(&call);
@@ -1019,8 +1047,14 @@ impl Api for InventedCluster {
         failure.map_or_else(|| Ok(super::helm::review(upgrade)), Err)
     }
 
-    fn upgrade_release(&self, reviewed: &ReviewedUpgrade, control: &Control) -> Result<(), Error> {
+    fn upgrade_release(
+        &self,
+        reviewed: &ReviewedUpgrade,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         self.check_change(control)?;
+        self.check_sign_in(accepted_end)?;
         let after = &reviewed.after.release;
         let call = format!("helm upgrade {} {}", after.name, after.chart_version);
         self.call(call.clone());

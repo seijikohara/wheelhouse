@@ -130,14 +130,31 @@ pub trait Api: Send + Sync + 'static {
         control: &Control,
     ) -> Result<ReleaseContent, Error>;
     fn has_helm(&self) -> bool;
-    fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error>;
-    fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error>;
+    /// `accepted_end` is the end of the sign-in that the user accepted after
+    /// [`Error::SignInEnds`].
+    fn roll_back_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error>;
+    fn uninstall_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error>;
     fn preview_upgrade(
         &self,
         upgrade: &ReleaseUpgrade,
         control: &Control,
     ) -> Result<ReviewedUpgrade, Error>;
-    fn upgrade_release(&self, reviewed: &ReviewedUpgrade, control: &Control) -> Result<(), Error>;
+    fn upgrade_release(
+        &self,
+        reviewed: &ReviewedUpgrade,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error>;
 }
 
 /// Finds the clusters with the settings of the login shell.
@@ -355,12 +372,22 @@ impl Api for Cluster {
         self.has_helm()
     }
 
-    fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
-        self.roll_back_release(release, control)
+    fn roll_back_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.roll_back_release(release, accepted_end, control)
     }
 
-    fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
-        self.uninstall_release(release, control)
+    fn uninstall_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.uninstall_release(release, accepted_end, control)
     }
 
     fn preview_upgrade(
@@ -371,7 +398,12 @@ impl Api for Cluster {
         self.preview_upgrade(upgrade, control)
     }
 
-    fn upgrade_release(&self, reviewed: &ReviewedUpgrade, control: &Control) -> Result<(), Error> {
-        self.upgrade_release(reviewed, control)
+    fn upgrade_release(
+        &self,
+        reviewed: &ReviewedUpgrade,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        self.upgrade_release(reviewed, accepted_end, control)
     }
 }

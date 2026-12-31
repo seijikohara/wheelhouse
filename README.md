@@ -182,7 +182,7 @@ A real cluster needs more time, because the network is slower.
 - **Tested clusters:** The tests use a local cluster with simulated nodes. Amazon EKS, Google GKE, and Azure AKS are untested.
 - **Authentication programs:** Wheelhouse runs the program that your kubeconfig names. Install it, and make it available in the `PATH` of your login shell.
 - **Unsupported authentication:** Wheelhouse cannot use a program that needs a terminal. The old `gcp` and `azure` providers do not work.
-- **The `oidc` provider:** macOS must trust the certificate of the identity provider, because Wheelhouse ignores `idp-certificate-authority` in the kubeconfig.
+- **The `oidc` provider:** macOS must trust the certificate of the identity provider, because Wheelhouse ignores `idp-certificate-authority` in the kubeconfig. A change by Helm fails if it takes longer than the token of the provider lasts.
 - **Refresh tokens for one use:** Some identity providers accept a refresh token only once. After Wheelhouse used the token, its next start needs a new sign-in, because Wheelhouse never writes the new token to a file.
 - **Changes without a check:** The cluster does not check the rollback or the removal of a Helm release before you confirm it. It cannot check the deletion of an object that an extension server stores.
 - **Changes without an undo:** You cannot undo a restart, a deletion, a new job, or a change of a Helm release. For 20 seconds after a deletion, you can create the objects again from their YAML, but without their data and their state.

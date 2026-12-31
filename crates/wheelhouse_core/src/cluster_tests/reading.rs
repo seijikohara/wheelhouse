@@ -215,10 +215,14 @@ fn changes_a_release_in_config_maps() {
     let history = cluster.release_history(release, &control).unwrap();
     let content = cluster.release_content(&history[1], &control).unwrap();
     assert_eq!(content.values, "replicas: 2\n");
-    cluster.roll_back_release(&history[1], &control).unwrap();
+    cluster
+        .roll_back_release(&history[1], None, &control)
+        .unwrap();
     let settings = test.get("configmap/settings");
     assert_eq!(settings["data"]["replicas"], "2");
-    cluster.uninstall_release(&releases()[0], &control).unwrap();
+    cluster
+        .uninstall_release(&releases()[0], None, &control)
+        .unwrap();
     assert_eq!(releases(), []);
     assert!(test.try_kubectl(&["get", "configmap", "settings"]).is_err());
 }
@@ -260,7 +264,7 @@ fn an_upgrade_changes_the_values_and_the_version() {
         assert_eq!(reviewed.hooks, ["ConfigMap/before"]);
         // The review did not change the release.
         assert_eq!(release(), upgrade.release);
-        cluster.upgrade_release(&reviewed, &control).unwrap();
+        cluster.upgrade_release(&reviewed, None, &control).unwrap();
         let settings = test.get("configmap/settings");
         assert_eq!(settings["data"]["replicas"], "5");
         let present = release();
@@ -271,7 +275,7 @@ fn an_upgrade_changes_the_values_and_the_version() {
         assert_eq!(content.manifest, reviewed.after.manifest);
 
         // The review belongs to the revision 1.
-        let error = cluster.upgrade_release(&reviewed, &control);
+        let error = cluster.upgrade_release(&reviewed, None, &control);
         assert!(matches!(error, Err(Error::Outdated(_))), "{error:?}");
         // Empty values select the defaults of the chart.
         upgrade.values = String::new();
@@ -338,17 +342,27 @@ fn reads_and_changes_helm_releases() {
     let settings = || test.get("configmap/settings")["data"]["replicas"].clone();
     cluster.set_protected(true);
     let protected = Err(Error::Protected(test.context.name.clone()));
-    assert_eq!(cluster.roll_back_release(&history[1], &control), protected);
-    assert_eq!(cluster.uninstall_release(release, &control), protected);
+    assert_eq!(
+        cluster.roll_back_release(&history[1], None, &control),
+        protected
+    );
+    assert_eq!(
+        cluster.uninstall_release(release, None, &control),
+        protected
+    );
     assert_eq!(settings(), "3");
     cluster.set_protected(false);
-    cluster.roll_back_release(&history[1], &control).unwrap();
+    cluster
+        .roll_back_release(&history[1], None, &control)
+        .unwrap();
     assert_eq!(settings(), "2");
     let missing = crate::Release {
         revision: 99,
         ..release.clone()
     };
-    let error = cluster.roll_back_release(&missing, &control).unwrap_err();
+    let error = cluster
+        .roll_back_release(&missing, None, &control)
+        .unwrap_err();
     assert!(matches!(&error, Error::Outdated(_)), "{error}");
 
     // Somebody installs the release again after the review.
@@ -365,8 +379,8 @@ fn reads_and_changes_helm_releases() {
         ]);
     }
     for error in [
-        cluster.roll_back_release(&history[1], &control),
-        cluster.uninstall_release(old, &control),
+        cluster.roll_back_release(&history[1], None, &control),
+        cluster.uninstall_release(old, None, &control),
     ] {
         assert!(matches!(&error, Err(Error::Outdated(_))), "{error:?}");
     }
@@ -391,13 +405,15 @@ fn reads_and_changes_helm_releases() {
     );
     let forged = &releases[1];
     for error in [
-        cluster.uninstall_release(forged, &control),
+        cluster.uninstall_release(forged, None, &control),
         cluster.release_content(forged, &control).map(|_| ()),
     ] {
         assert!(matches!(&error, Err(Error::NotPossible(_))), "{error:?}");
     }
     test.kubectl(&["delete", "secret", "sh.helm.release.v1.forged.v1"]);
-    cluster.uninstall_release(&releases[0], &control).unwrap();
+    cluster
+        .uninstall_release(&releases[0], None, &control)
+        .unwrap();
     assert_eq!(
         cluster.releases(&namespaces, &control),
         Ok(Releases::default())

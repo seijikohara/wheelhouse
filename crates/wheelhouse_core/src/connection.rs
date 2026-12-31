@@ -21,7 +21,7 @@ use hyper_util::{
     },
     rt::{TokioExecutor, TokioTimer},
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
     Api,
@@ -42,7 +42,7 @@ use crate::{
     control::record_change,
     credentials::{CredentialProgram, EXPIRY_MARGIN, is_expiring},
     object::Object,
-    oidc::{self, IdToken, OidcUser, Settings},
+    oidc::{self, IdToken, Life, OidcUser, Settings},
     protection::Protection,
     request::Call,
     resource::ObjectRef,
@@ -269,7 +269,7 @@ impl Connection {
             credentials.add_to(&mut config.auth_info);
         }
         if let Some(user) = user {
-            let token = user?.token(EXPIRY_MARGIN).await?;
+            let token = user?.token(Life::AtLeast(EXPIRY_MARGIN)).await?;
             expires_at = Some(token.expires_at);
             config.auth_info.token = Some(token.text.into());
         }
@@ -282,12 +282,12 @@ impl Connection {
         })
     }
 
-    /// Returns a token that lasts at least for a time, for a program that cannot renew it.
-    /// `None` means that the program finds its credentials in the kubeconfig.
-    pub async fn lasting_token(&self, time: SignedDuration) -> Result<Option<IdToken>, Error> {
+    /// Returns a token for a program that cannot renew it. `None` means that the program finds
+    /// its credentials in the kubeconfig.
+    pub async fn program_token(&self, life: Life) -> Result<Option<IdToken>, Error> {
         let login = self.login(&mut *self.state.lock().await).await?;
         match &login.oidc {
-            Some(user) => user.settings().await?.token(time).await.map(Some),
+            Some(user) => user.settings().await?.token(life).await.map(Some),
             None => Ok(None),
         }
     }

@@ -523,9 +523,17 @@ impl Cluster {
     ///
     /// Returns an error if the context is protected, if `helm` is not installed, or if
     /// it fails. [`Error::Outdated`] means that another release has the name now.
-    pub fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
+    /// [`Error::SignInEnds`] means that the user must accept the end of the sign-in first.
+    /// `accepted_end` is the accepted time.
+    pub fn roll_back_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         let command = helm::Command::RollBack(release);
-        self.change_release(command.prepare(self.connection(), &self.context), control)
+        let work = command.prepare(self.connection(), &self.context, accepted_end);
+        self.change_release(work, control)
     }
 
     /// Deletes a Helm release and its objects with the command `helm`. Helm ends at once after
@@ -534,10 +542,17 @@ impl Cluster {
     /// # Errors
     ///
     /// Returns an error if the context is protected, if `helm` is not installed, or if
-    /// it fails. [`Error::Outdated`] means that another release has the name now.
-    pub fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
+    /// it fails. [`Error::Outdated`] means that another release has the name now. See
+    /// [`Self::roll_back_release`] for [`Error::SignInEnds`] and `accepted_end`.
+    pub fn uninstall_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         let command = helm::Command::Uninstall(release);
-        self.change_release(command.prepare(self.connection(), &self.context), control)
+        let work = command.prepare(self.connection(), &self.context, accepted_end);
+        self.change_release(work, control)
     }
 
     /// Returns the effect of an upgrade of a Helm release without performing it. The
@@ -563,13 +578,15 @@ impl Cluster {
     /// # Errors
     ///
     /// Returns an error if the context is protected, if `helm` is not installed, or if
-    /// it fails. [`Error::Outdated`] means that the release changed after the review.
+    /// it fails. [`Error::Outdated`] means that the release changed after the review. See
+    /// [`Self::roll_back_release`] for [`Error::SignInEnds`] and `accepted_end`.
     pub fn upgrade_release(
         &self,
         reviewed: &ReviewedUpgrade,
+        accepted_end: Option<Timestamp>,
         control: &Control,
     ) -> Result<(), Error> {
-        let work = helm::prepare_upgrade(self.connection(), &self.context, reviewed);
+        let work = helm::prepare_upgrade(self.connection(), &self.context, reviewed, accepted_end);
         self.change_release(work, control)
     }
 

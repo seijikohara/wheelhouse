@@ -1,6 +1,10 @@
-//! Tests of a stop of Helm, and of the end of the app during a change by Helm.
+//! Tests of a stop of Helm, of the end of the sign-in, and of the end of the app during a
+//! change by Helm.
+
+use jiff::{SignedDuration, Timestamp};
 
 use super::*;
+use crate::format;
 
 const ROLLBACK: &str = "helm rollback search 3";
 
@@ -57,6 +61,67 @@ fn a_removal_explains_what_its_stop_leaves(cx: &mut TestAppContext) {
     let reason = app.shown_in("leave-reason");
     assert!(reason.contains("uninstalling"), "{reason}");
     assert!(reason.contains("uninstall the release again"), "{reason}");
+}
+
+#[gpui_kit::test]
+fn the_user_must_accept_the_end_of_the_sign_in(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    let end = Timestamp::now() + SignedDuration::from_mins(10);
+    app.engine.staging.end_sign_in_at(end);
+    app.open("staging");
+    app.ask_to_roll_back();
+    app.engine.staging.forget_calls();
+    app.click("perform");
+    let text = app.shown_in("sign-in-end");
+    let time = format::time_of_day(end);
+    assert!(
+        text.starts_with(&format!("The sign-in ends at {time}. ")),
+        "{text}"
+    );
+    assert!(text.contains("pending-rollback"), "{text}");
+    assert!(text.contains("click Roll back again"), "{text}");
+    assert!(!app.has("review-error"));
+    assert!(app.has_focus("cancel-change"));
+    // The second click of a double click does not accept the time.
+    app.click("perform");
+    app.wait(Duration::from_millis(500));
+    app.click("perform");
+    assert!(app.calls().is_empty());
+    app.wait(Duration::from_millis(200));
+    app.click("perform");
+    assert_eq!(app.calls(), [ROLLBACK]);
+    assert!(!app.has("perform"));
+}
+
+#[gpui_kit::test]
+fn each_attempt_asks_about_an_earlier_end_of_the_sign_in(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    let end = Timestamp::now() + SignedDuration::from_mins(10);
+    app.engine.staging.end_sign_in_at(end);
+    app.start_upgrade();
+    app.wait(Duration::from_secs(1));
+    let text = app.shown_in("sign-in-end");
+    assert!(text.contains("pending-upgrade"), "{text}");
+    let end = end - SignedDuration::from_mins(5);
+    app.engine.staging.end_sign_in_at(end);
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    let text = app.shown_in("sign-in-end");
+    assert!(text.contains(&format::time_of_day(end)), "{text}");
+    assert!(app.calls().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_app_stays_open_for_the_end_of_the_sign_in(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    let end = Timestamp::now() + SignedDuration::from_mins(10);
+    app.engine.staging.end_sign_in_at(end);
+    app.start_rollback();
+    let question = app.quit_question();
+    assert!(!question.can_quit());
+    app.wait(Duration::from_secs(1));
+    assert!(!app.is_closed() && !app.has("leave-reason"));
+    assert!(app.has("sign-in-end"));
 }
 
 #[gpui_kit::test]

@@ -78,13 +78,47 @@ impl HelmChange {
                  release then has the state failed, and can contain a part of the change.",
                 HELM_STOP_TIME.as_secs()
             ),
+            HelmCommand::RollBack | HelmCommand::Uninstall => {
+                format!("After a stop, {}.", self.unfinished())
+            }
+        }
+    }
+
+    /// Explains what happens if the sign-in ends during the change. The text has no period at
+    /// its end.
+    pub fn result_of_sign_in_end(&self) -> String {
+        let noun = self.noun();
+        format!(
+            "Helm cannot renew the sign-in during the {noun}. If the {noun} takes longer, it \
+             fails, and {}",
+            self.unfinished()
+        )
+    }
+
+    /// Returns the word for the change in a sentence.
+    pub fn noun(&self) -> &'static str {
+        match self.command {
+            HelmCommand::Upgrade => "upgrade",
+            HelmCommand::RollBack => "rollback",
+            HelmCommand::Uninstall => "removal",
+        }
+    }
+
+    /// Describes the release after a change whose state Helm did not store, and the next step.
+    fn unfinished(&self) -> String {
+        let release = &self.release;
+        match self.command {
+            HelmCommand::Upgrade => format!(
+                "the release {release} can keep the state pending-upgrade and a part of the \
+                 change. Helm then refuses another upgrade until a rollback succeeds"
+            ),
             HelmCommand::RollBack => format!(
-                "After a stop, the release {release} can keep the state pending-rollback and a \
-                 part of the change. Helm then refuses an upgrade until another rollback succeeds."
+                "the release {release} can keep the state pending-rollback and a part of the \
+                 change. Helm then refuses an upgrade until another rollback succeeds"
             ),
             HelmCommand::Uninstall => format!(
-                "After a stop, the release {release} can keep the state uninstalling and a part \
-                 of its objects. To delete the rest, uninstall the release again."
+                "the release {release} can keep the state uninstalling and a part of its \
+                 objects. To delete the rest, uninstall the release again"
             ),
         }
     }

@@ -517,7 +517,11 @@ Wheelhouse does not change such a release, or a release with such a revision. Th
 
 These changes need the program `helm` in the `PATH` of your login shell. To install it, run `brew install helm`.
 Wheelhouse selects the storage of the release for `helm` with the variable `HELM_DRIVER`.
-For a user with the authentication provider `oidc`, Wheelhouse gives a valid token to `helm` with the variable `HELM_KUBETOKEN`. The token stays valid for at least 5 minutes, unless the identity provider sets a shorter time.
+For a user with the authentication provider `oidc`, Wheelhouse gives a token to `helm` with the variable `HELM_KUBETOKEN`. `helm` cannot renew the token:
+
+- **Before each change:** Wheelhouse requests a new token. If the request fails, `helm` uses the present token until its end.
+- **Less than 15 minutes until the end:** The change does not start, and the dialog shows the time at which the sign-in ends. To start the change, click the button again.
+- **End during a change:** The change fails, and Helm cannot store the state of the release. After an upgrade, the release can keep the state `pending-upgrade`. [Repair the release](#repair-a-release-after-an-interrupted-change).
 
 | Command | Result |
 | --- | --- |
@@ -541,6 +545,16 @@ If you quit Wheelhouse during a change by Helm, the app waits for the end of `he
 
 - **During an upgrade:** Wheelhouse asks first. After you confirm, it stops the upgrade in the same way as **Stop**.
 - **During a rollback or a removal:** A message shows that Wheelhouse waits, and the app quits after a successful change. If the change fails, the app stays open. To end the change at once, click **Stop Helm and quit**.
+
+### Repair a release after an interrupted change
+
+A release can keep one of these states after a stop of Helm or after the end of the sign-in:
+
+| State | Solution |
+| --- | --- |
+| `pending-upgrade` | Open the tab **History**, and click **Roll back…** next to the revision before the upgrade. Helm then accepts an upgrade again. |
+| `pending-rollback` | Click **Roll back…** next to the same revision again. Helm then accepts an upgrade again. |
+| `uninstalling` | Click **Uninstall…** again. Helm deletes the objects that are left. |
 
 ### Upgrade a Helm release
 

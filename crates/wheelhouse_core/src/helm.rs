@@ -15,6 +15,7 @@ use crate::{
     Context, Control, Error, ShellEnvironment,
     connection::Connection,
     object::{Object, read_time, to_yaml},
+    oidc::{IdToken, Life},
     process::{self, Finished, Running},
     resource::{ObjectRef, ResourceType},
     watch::{Namespaces, Objects, Query, list},
@@ -48,9 +49,12 @@ const DRIVER_VARIABLE: &str = "HELM_DRIVER";
 /// The variable with a token for the API server. macOS shows the arguments of a program to
 /// all users, but not its variables.
 const TOKEN_VARIABLE: &str = "HELM_KUBETOKEN";
-/// The shortest life of the token at the start of `helm`, which cannot renew it. A change of
-/// a release can take some minutes.
-const TOKEN_LIFE: SignedDuration = SignedDuration::from_mins(5);
+/// The shortest life of the token at the start of a review. `helm` cannot renew the token, and
+/// can need some minutes to read a chart.
+const REVIEW_LIFE: SignedDuration = SignedDuration::from_mins(5);
+/// The life of the token that is sufficient for a change without a question. By default, `helm`
+/// waits for each hook of a chart for at most 5 minutes, and a change can have several hooks.
+const CHANGE_LIFE: SignedDuration = SignedDuration::from_mins(15);
 /// The working folder of `helm`. macOS keeps the folder empty. In another folder, some
 /// versions of Helm prefer a local folder with the name of the chart to the repository.
 const FOLDER: &str = "/var/empty";
@@ -423,17 +427,20 @@ pub(crate) enum Command<'a> {
 }
 
 impl<'a> Command<'a> {
-    /// Prepares the command. The caller must check the protection of the context.
+    /// Prepares the command. The caller must check the protection of the context. See
+    /// [`change_token`] for `accepted_end`.
     pub async fn prepare(
         self,
         connection: &Connection,
         context: &Context,
+        accepted_end: Option<Timestamp>,
     ) -> Result<Program<'a>, Error> {
         let (verb, release, revision) = match self {
             Self::RollBack(release) => ("rollback", release, Some(release.revision.to_string())),
             Self::Uninstall(release) => ("uninstall", release, None),
         };
         check(connection, release).await?;
+        let token = change_token(connection, accepted_end).await?;
         let call = Call {
             verb,
             release,
@@ -441,8 +448,26 @@ impl<'a> Command<'a> {
             operands: revision.into_iter().collect(),
             input: None,
         };
-        call.prepare(connection, context).await
+        call.prepare(context, token)
     }
+}
+
+/// Renews the token of the user for a change. `None` means that `helm` finds its credentials
+/// in the kubeconfig.
+///
+/// Fails if the token ends soon. `accepted_end` is the end that the user accepted after the
+/// failure.
+async fn change_token(
+    connection: &Connection,
+    accepted_end: Option<Timestamp>,
+) -> Result<Option<IdToken>, Error> {
+    let token = connection.program_token(Life::Longest).await?;
+    if let Some(IdToken { expires_at, .. }) = token.as_ref().filter(|it| !it.lasts(CHANGE_LIFE))
+        && accepted_end.is_none_or(|accepted| *expires_at < accepted)
+    {
+        return Err(Error::SignInEnds(*expires_at));
+    }
+    Ok(token)
 }
 
 /// A call of the program `helm` for a release.
@@ -457,13 +482,8 @@ struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
-    /// Returns the program with its arguments and its variables. The function sends no
-    /// change.
-    async fn prepare(
-        self,
-        connection: &Connection,
-        context: &Context,
-    ) -> Result<Program<'a>, Error> {
+    /// Returns the program with its arguments and its variables.
+    fn prepare(self, context: &Context, token: Option<IdToken>) -> Result<Program<'a>, Error> {
         let release = self.release;
         let mut arguments = vec![
             self.verb.to_owned(),
@@ -481,7 +501,6 @@ impl<'a> Call<'a> {
         ];
         // The app can have used the refresh token in the kubeconfig. With a token, `helm`
         // does not send the refresh token again.
-        let token = connection.lasting_token(TOKEN_LIFE).await?;
         let token = token.map(|token| token.text);
         variables.extend(token.clone().map(|token| (TOKEN_VARIABLE, token.into())));
         Ok(Program {
@@ -675,11 +694,11 @@ pub(crate) mod tests {
         let demo = read(&secret(content.lock().unwrap().to_string().as_bytes()));
         for (result, expected) in [
             (
-                cluster.roll_back_release(&demo, &control),
+                cluster.roll_back_release(&demo, None, &control),
                 "rollback --namespace=shop --kube-context=test -- demo 2",
             ),
             (
-                cluster.uninstall_release(&demo, &control),
+                cluster.uninstall_release(&demo, None, &control),
                 "uninstall --namespace=shop --kube-context=test -- demo",
             ),
         ] {
@@ -693,7 +712,7 @@ pub(crate) mod tests {
         // `helm` reads the kubeconfig again, and could change another cluster.
         let elsewhere = "http://127.0.0.1:1";
         write_context(server.folder.path(), elsewhere, &json!({}));
-        let error = cluster.uninstall_release(&demo, &control);
+        let error = cluster.uninstall_release(&demo, None, &control);
         assert!(
             matches!(error, Err(Error::ServerChanged { .. })),
             "{error:?}"
@@ -705,15 +724,15 @@ pub(crate) mod tests {
             uid: "0".to_owned(),
             ..demo.clone()
         };
-        let error = cluster.uninstall_release(&old, &control);
+        let error = cluster.uninstall_release(&old, None, &control);
         assert!(matches!(error, Err(Error::Outdated(_))), "{error:?}");
         // Somebody changed the secret after the list.
         *content.lock().unwrap() = release("--debug", "shop", 2);
-        let error = cluster.uninstall_release(&demo, &control);
+        let error = cluster.uninstall_release(&demo, None, &control);
         assert!(matches!(error, Err(Error::NotPossible(_))), "{error:?}");
         // The list already showed the problem.
         let forged = read(&secret(content.lock().unwrap().to_string().as_bytes()));
-        let error = cluster.roll_back_release(&forged, &control);
+        let error = cluster.roll_back_release(&forged, None, &control);
         assert!(matches!(error, Err(Error::NotPossible(_))), "{error:?}");
     }
 
@@ -763,8 +782,8 @@ pub(crate) mod tests {
             let content = cluster.release_content(release, &control).unwrap();
             assert_eq!(content.release, *release);
             for result in [
-                cluster.roll_back_release(release, &control),
-                cluster.uninstall_release(release, &control),
+                cluster.roll_back_release(release, None, &control),
+                cluster.uninstall_release(release, None, &control),
             ] {
                 let Err(Error::Command { message, .. }) = result else {
                     panic!("{result:?}");
@@ -789,7 +808,7 @@ pub(crate) mod tests {
         assert!(environment.find(PROGRAM).unwrap().is_absolute());
         let cluster = Cluster::connect(&context, &environment, false, &control).unwrap();
         let release = cluster.releases(&Namespaces::All, &control).unwrap();
-        let result = cluster.uninstall_release(&release.releases[0], &control);
+        let result = cluster.uninstall_release(&release.releases[0], None, &control);
         let Err(Error::Command { message, .. }) = result else {
             panic!("{result:?}");
         };
