@@ -3,6 +3,7 @@
 use std::{
     ffi::OsStr,
     io,
+    path::Path,
     pin::pin,
     process::{Command, ExitStatus, Stdio},
     time::Duration,
@@ -44,19 +45,21 @@ where
     V: IntoIterator,
     V::Item: Variable,
 {
-    start(environment, program, hint, arguments, variables)?
+    start(environment, program, hint, arguments, variables, None)?
         .finish(None)
         .await
 }
 
 /// Starts a program without a terminal. The program ends with all of its helpers if the
-/// caller drops the value.
+/// caller drops the value. `folder` is the working folder, and `None` means the one of the
+/// app.
 pub(crate) fn start<I, V>(
     environment: &ShellEnvironment,
     program: &str,
     hint: &str,
     arguments: I,
     variables: V,
+    folder: Option<&Path>,
 ) -> Result<Running, Error>
 where
     I: IntoIterator,
@@ -77,6 +80,9 @@ where
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
     if let Some(home) = &environment.home {
         command.env("HOME", home);
     }
@@ -238,7 +244,7 @@ mod tests {
             runtime.block_on(async {
                 let environment = environment(folder.path());
                 let none: [(&str, &str); 0] = [];
-                let running = start(&environment, "deaf", "", [""], none).unwrap();
+                let running = start(&environment, "deaf", "", [""], none, None).unwrap();
                 let time = Duration::from_millis(500);
                 let start = Instant::now();
                 (

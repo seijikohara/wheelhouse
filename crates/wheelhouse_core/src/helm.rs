@@ -3,7 +3,7 @@
 mod folder;
 mod upgrade;
 
-use std::{collections::HashMap, ffi::OsString, fmt, io::Read as _, time::Duration};
+use std::{collections::HashMap, ffi::OsString, fmt, io::Read as _, path::Path, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::read::GzDecoder;
@@ -51,6 +51,9 @@ const TOKEN_VARIABLE: &str = "HELM_KUBETOKEN";
 /// The shortest life of the token at the start of `helm`, which cannot renew it. A change of
 /// a release can take some minutes.
 const TOKEN_LIFE: SignedDuration = SignedDuration::from_mins(5);
+/// The working folder of `helm`. macOS keeps the folder empty. In another folder, some
+/// versions of Helm prefer a local folder with the name of the chart to the repository.
+const FOLDER: &str = "/var/empty";
 /// The time that `helm` has to store the state of a release after the user stopped a change.
 /// Without the state, Helm refuses the next change of the release.
 pub const HELM_STOP_TIME: Duration = Duration::from_secs(10);
@@ -530,7 +533,15 @@ impl Program<'_> {
 
     fn start(&self, environment: &ShellEnvironment) -> Result<Running, Error> {
         let variables = self.variables.iter().map(|(name, value)| (name, value));
-        process::start(environment, PROGRAM, HINT, &self.arguments, variables)
+        let folder = Some(Path::new(FOLDER));
+        process::start(
+            environment,
+            PROGRAM,
+            HINT,
+            &self.arguments,
+            variables,
+            folder,
+        )
     }
 
     /// Returns the output, or the reason of a failure.
@@ -556,12 +567,12 @@ pub(crate) mod tests {
     use flate2::{Compression, write::GzEncoder};
     use serde_json::json;
 
-    use std::{fs, os::unix::fs::PermissionsExt as _};
+    use std::{fs, os::unix::fs::PermissionsExt as _, path::PathBuf};
 
     use super::*;
     use crate::{
-        Control,
-        testing::{FakeServer, write_context},
+        Cluster, KubeconfigSource,
+        testing::{FakeServer, environment, write_context},
     };
 
     fn secret(release: &[u8]) -> Object {
@@ -760,6 +771,34 @@ pub(crate) mod tests {
                 assert_eq!(message.as_str(), driver);
             }
         }
+    }
+
+    #[test]
+    fn helm_runs_in_an_empty_folder() {
+        let (server, control) = (server(&[]), Control::default());
+        write_program(&server, "{ pwd -P; echo \"$KUBECONFIG\"; } >&2\nexit 1");
+        write_context(server.folder.path(), &server.address, &json!({}));
+        // The login shell can report relative paths.
+        let present = std::env::current_dir().unwrap();
+        let root: PathBuf = present.components().skip(1).map(|_| "..").collect();
+        let folder = root.join(server.folder.path().strip_prefix("/").unwrap());
+        let source = KubeconfigSource::file(folder.join("kubeconfig.json"));
+        let context = source.contexts().unwrap().remove(0);
+        let environment = environment(&folder);
+        assert!(environment.find(PROGRAM).unwrap().is_absolute());
+        let cluster = Cluster::connect(&context, &environment, false, &control).unwrap();
+        let release = cluster.releases(&Namespaces::All, &control).unwrap();
+        let result = cluster.uninstall_release(&release.releases[0], &control);
+        let Err(Error::Command { message, .. }) = result else {
+            panic!("{result:?}");
+        };
+        let (place, kubeconfig) = message.as_str().split_once('\n').unwrap();
+        assert_eq!(Path::new(place), fs::canonicalize("/var/empty").unwrap());
+        let kubeconfig = Path::new(kubeconfig);
+        assert!(
+            kubeconfig.is_absolute() && kubeconfig.exists(),
+            "{kubeconfig:?}"
+        );
     }
 
     #[test]
