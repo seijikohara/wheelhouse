@@ -88,7 +88,10 @@ Run the command in a terminal, and click **Try again**.
 ### Sign in with an identity provider
 
 A user in a kubeconfig file can have the authentication provider `oidc`.
-Wheelhouse uses the `id-token` of the user, and requests another token with the `refresh-token` when the `id-token` expires.
+Wheelhouse uses the `id-token` of the user, and requests another token with the `refresh-token` in the following situations:
+
+- The present token ends soon.
+- You [change a Helm release](#change-a-release).
 
 - **Storage:** Wheelhouse keeps the requested tokens only in memory, and never writes the tokens to the kubeconfig file.
 - **Shared tokens:** All contexts with the same user share the tokens until you quit Wheelhouse.
@@ -477,6 +480,7 @@ The text **(hidden)** stands for each value of a Secret:
 - **Hidden values:** Wheelhouse keeps the values in memory until you close the dialog. The review fills in the values.
 - **Condition:** Keep the name, the namespace, and the keys of the Secret.
 - **Renamed keys:** For a renamed key, enter the value again.
+- **Copy of `kubectl apply`:** For another name or namespace, the created Secret has no annotation `kubectl.kubernetes.io/last-applied-configuration`. The next `kubectl apply` adds the annotation.
 
 ### Edit YAML
 
@@ -559,6 +563,7 @@ Press <kbd>⌘6</kbd> to see the Helm releases in the selected namespaces.
 - **Permissions:** Wheelhouse reads the releases from the Secrets and the ConfigMaps of the cluster, so you need the permission to read both types. Without one of the permissions, a message above the list names the missing type.
 - **Equal names:** If both types contain a release with the same name, the list shows **Secrets** or **ConfigMaps** next to the name.
 - **Update:** The page does not follow the cluster. To update the page, press <kbd>⌘R</kbd>.
+- **Narrow window:** A narrow window hides columns in the following order: **App version**, **Revision**, **Chart**, **Updated**, **Namespace**, and **State**. The details of a release show all values.
 - **Unreadable releases:** The state **Unreadable** means that the content of the Secret or ConfigMap is damaged or belongs to another release.
 - **Unreadable revisions:** Wheelhouse does not change an unreadable release, or a release with an unreadable revision. The details show the reason.
 

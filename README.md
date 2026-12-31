@@ -143,7 +143,7 @@ Wheelhouse contains no account and no telemetry.
 | The API server of a context | After you connect, or after you click **Compare** | All data about the cluster. The app uses the proxy in the kubeconfig. |
 | Your login shell | When the app reads the kubeconfig files | The values of `PATH` and `KUBECONFIG` |
 | The authentication program in the kubeconfig, such as `aws` | When the app needs credentials for the cluster | A token or a certificate. The program can contact other servers. |
-| The identity provider in the kubeconfig | When the token of an `oidc` user expires | A new token, with the refresh token of the kubeconfig |
+| The identity provider in the kubeconfig | When the token of an `oidc` user ends soon, and before each change by Helm | A new token, with the refresh token of the kubeconfig |
 | `helm` | After you confirm a change of a release, and when you review an upgrade | The change of the release. For an upgrade, `helm` reads the chart from the location that you enter. For an `oidc` user, `helm` receives the token in its environment. |
 
 - **Credentials:** Wheelhouse keeps tokens and certificates only in memory, and never writes them to a file.
