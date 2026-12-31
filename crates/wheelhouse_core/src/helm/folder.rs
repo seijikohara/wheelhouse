@@ -4,6 +4,7 @@
 //! reads the folder for the review and again for the upgrade.
 
 use std::{
+    ffi::OsStr,
     fs::{self, File},
     io::{self, Read as _},
     os::unix::ffi::OsStrExt as _,
@@ -20,6 +21,11 @@ const LIMITS: Limits = Limits {
     entries: 10_000,
     mebibytes: 100,
 };
+/// The data of Git at the top of the folder. A Git command, such as `git fetch`, changes
+/// the data without a change of the chart.
+const GIT_DATA: &str = ".git";
+/// The file in which the Finder keeps the view of a folder.
+const FINDER_DATA: &str = ".DS_Store";
 /// The number of bytes that the app reads at once.
 const PART: usize = 64 * 1024;
 
@@ -30,8 +36,9 @@ struct Limits {
     mebibytes: u64,
 }
 
-/// Returns a digest of the relative paths and the content of all files in a folder. The
-/// path can also lead to a packaged chart.
+/// Returns a digest of the relative paths and the content of the files in a folder. The
+/// path can also lead to a packaged chart. The digest contains no [`GIT_DATA`] and no
+/// [`FINDER_DATA`].
 pub(super) async fn digest(folder: &Path) -> Result<[u8; 32], Error> {
     let folder = folder.to_owned();
     // The work of a canceled review ends at the limits.
@@ -59,14 +66,20 @@ fn read(folder: &Path, limits: &Limits) -> Result<[u8; 32], Error> {
         // Helm follows links too.
         let kind = fs::metadata(&path).map_err(|error| unreadable(&path, error))?;
         if kind.is_file() {
-            files.push(path);
+            if path.file_name() != Some(OsStr::new(FINDER_DATA)) {
+                files.push(path);
+            }
         } else if kind.is_dir() {
             for entry in fs::read_dir(&path).map_err(|error| unreadable(&path, error))? {
+                let entry = entry.map_err(|error| unreadable(&path, error))?;
+                if path == folder && entry.file_name() == GIT_DATA {
+                    continue;
+                }
                 count += 1;
                 if count > limits.entries {
                     return Err(too_large(format!("{} files and folders", limits.entries)));
                 }
-                left.push(entry.map_err(|error| unreadable(&path, error))?.path());
+                left.push(entry.path());
             }
         } else {
             // A read of a pipe could wait forever.
@@ -106,7 +119,7 @@ fn read(folder: &Path, limits: &Limits) -> Result<[u8; 32], Error> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::{fs::symlink, net::UnixListener};
 
     use super::*;
 
@@ -145,6 +158,41 @@ mod tests {
         let before = read(&package, &LIMITS).unwrap();
         fs::write(&package, "name: api").unwrap();
         assert_ne!(read(&package, &LIMITS).unwrap(), before);
+    }
+
+    #[test]
+    fn git_and_the_finder_do_not_change_the_digest() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        let digest = || read(folder.path(), &LIMITS).unwrap();
+        fs::create_dir_all(path("charts/web")).unwrap();
+        fs::write(path("Chart.yaml"), "name: web").unwrap();
+        let first = digest();
+        fs::create_dir(path(".git")).unwrap();
+        fs::write(path(".git/index"), "1").unwrap();
+        // The socket of the file system monitor of Git is not a file and not a folder.
+        let _monitor = UnixListener::bind(path(".git/monitor")).unwrap();
+        fs::write(path(".DS_Store"), "1").unwrap();
+        fs::write(path("charts/web/.DS_Store"), "1").unwrap();
+        assert_eq!(digest(), first);
+        // The folder of a worktree or a submodule contains a file with the name.
+        fs::remove_dir_all(path(".git")).unwrap();
+        fs::write(path(".git"), "gitdir: ../git").unwrap();
+        assert_eq!(digest(), first);
+
+        // The other files stay in the comparison.
+        fs::write(path(".gitignore"), "1").unwrap();
+        let mut digests = vec![first, digest()];
+        fs::write(path("charts/web/.git"), "1").unwrap();
+        digests.push(digest());
+        fs::create_dir(path("templates")).unwrap();
+        fs::create_dir(path("templates/.DS_Store")).unwrap();
+        fs::write(path("templates/.DS_Store/a"), "1").unwrap();
+        digests.push(digest());
+        let count = digests.len();
+        digests.sort_unstable();
+        digests.dedup();
+        assert_eq!(digests.len(), count);
     }
 
     #[test]

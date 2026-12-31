@@ -575,6 +575,7 @@ A release can keep one of these states after a stop of Helm or after the end of 
 - **Hooks:** The review names the objects that Helm creates only during the upgrade. The differences do not contain them.
 - **Random values:** Helm creates the objects again for the upgrade. A random value of the chart then differs from the review.
 - **Changed folder:** If a file in the folder changed after the review, Wheelhouse does not run the upgrade. Click **Cancel**, and review the changes again.
+- **Files outside the comparison:** Wheelhouse does not compare `.git` at the top of the folder, and `.DS_Store` in all folders. A change of `.git` or `.DS_Store` does not stop the upgrade. Wheelhouse compares the files that `.helmignore` excludes.
 - **Size of a folder:** Wheelhouse compares at most 10,000 files and folders with 100 MiB. It refuses a larger folder.
 - **Replaced version:** Wheelhouse does not detect another chart with the same version in a repository or a registry.
 - **Registry with a password:** Sign in with `helm registry login` in a terminal.
