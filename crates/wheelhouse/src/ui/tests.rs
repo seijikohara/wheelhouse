@@ -1,6 +1,7 @@
 //! Tests of the window with invented clusters.
 
 mod failures;
+mod settings;
 mod sidebar;
 mod small_window;
 mod stopping;
@@ -8,11 +9,11 @@ mod stopping;
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, ScrollDelta, TestAppContext,
+    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, MouseButton, TestAppContext,
     VisualTestContext, Window,
     base::Root,
     point, px, size,
-    test::{TestEventExt as _, TestWindowExt as _},
+    test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use wheelhouse_core::{
     Context as ClusterContext, Error, Namespaces, Notice, Object, ObjectRef, Owner, ResourceType,
@@ -135,6 +136,16 @@ impl<'a> TestApp<'a> {
             })
             .unwrap();
         self.cx.run_until_parked();
+    }
+
+    /// Clicks the element with a name for VoiceOver.
+    fn click_name(&mut self, name: &str) {
+        self.act(|window, cx| {
+            window.render_frame(cx);
+            let center = window.find_by_label(name).bounds().center();
+            window.pointer_down(center, MouseButton::Left, cx);
+            window.pointer_up(center, MouseButton::Left, cx);
+        });
     }
 
     /// Presses a key while the work in the background waits.
@@ -380,7 +391,7 @@ fn the_settings_remove_a_protection_only_with_the_name(cx: &mut TestAppContext) 
             .update(|cx| Settings::get(cx).is_protected(&production))
     };
     app.press("cmd-,");
-    app.scroll_down("smaller-text");
+    app.click_name("Connections");
     app.click(("protected", 1_usize));
     assert!(is_protected(&mut app));
     app.input("staging");
@@ -402,17 +413,6 @@ fn the_settings_remove_a_protection_only_with_the_name(cx: &mut TestAppContext) 
 }
 
 impl TestApp<'_> {
-    /// Scrolls to the end of the area that contains an element.
-    fn scroll_down(&mut self, id: impl Into<ElementId>) {
-        self.cx
-            .update_window(self.window, |_, window, cx| {
-                window.render_frame(cx);
-                window.scroll(id, ScrollDelta::Pixels(point(px(0.), px(-10_000.))), cx);
-            })
-            .unwrap();
-        self.cx.run_until_parked();
-    }
-
     /// Allows changes with the name of the context.
     fn unlock(&mut self) {
         let name = self.read(|model| model.context().name.clone());
@@ -874,7 +874,7 @@ fn the_option_key_of_an_open_shell_follows_the_settings(cx: &mut TestAppContext)
     assert!(prompt(&mut app));
 
     app.press("cmd-,");
-    app.click(("option-key", 0_u32));
+    app.click_name("Meta");
     assert!(!app.cx.read(|cx| Settings::get(cx).option_types_symbols));
 }
 

@@ -39,6 +39,9 @@ use wheelhouse::{
 use wheelhouse_core::{Check, Control, Error, Namespaces, ObjectRef, RemainingPod};
 
 const WINDOW: Size<Pixels> = size(px(1_440.), px(900.));
+/// A kubeconfig file that the user added.
+const ADDED_FILE: &str =
+    "/Users/ada/projects/payments/infrastructure/clusters/europe-west/kubeconfig.yaml";
 /// The largest text size in the settings.
 const LARGE_TEXT: u8 = 22;
 /// The home folder of the user of the invented clusters. It does not exist on this Mac.
@@ -492,6 +495,12 @@ const OTHER: &[(&str, Act)] = &[
         })
     }),
     ("other-app-settings", |scene| scene.press("cmd-,")),
+    ("other-app-connections", |scene| {
+        scene.update(|_, cx| {
+            Settings::update(cx, |values| values.files.push(ADDED_FILE.into()));
+        })?;
+        scene.press("cmd-, tab down enter")
+    }),
 ];
 
 fn main() -> Result<()> {

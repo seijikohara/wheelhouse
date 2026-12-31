@@ -1,6 +1,6 @@
 //! Tests of the sidebar with the keys and the pointer.
 
-use gpui_kit::{MouseButton, Role, test::TestQueryExt as _};
+use gpui_kit::Role;
 
 use super::*;
 
@@ -17,16 +17,6 @@ impl TestApp<'_> {
                     .collect()
             })
             .unwrap()
-    }
-
-    /// Clicks an item in the sidebar.
-    fn click_item(&mut self, name: &str) {
-        self.act(|window, cx| {
-            window.render_frame(cx);
-            let center = window.find_by_label(name).bounds().center();
-            window.pointer_down(center, MouseButton::Left, cx);
-            window.pointer_up(center, MouseButton::Left, cx);
-        });
     }
 
     fn kind(&self) -> Option<String> {
@@ -100,7 +90,7 @@ fn a_held_key_in_the_sidebar_keeps_the_question_about_changed_yaml(cx: &mut Test
     app.open("staging");
     app.edit_yaml();
     // The question returns the focus to the sidebar.
-    app.click_item("Helm releases");
+    app.click_name("Helm releases");
     app.click("stay");
     app.wait(Duration::from_secs(1));
     app.focus_sidebar();
@@ -149,7 +139,7 @@ fn a_click_in_the_sidebar_gives_the_focus_to_the_page(cx: &mut TestAppContext) {
         .items()
         .into_iter()
         .find(|name| name.starts_with("Deployments, "));
-    app.click_item(&deployments.expect("the sidebar has the number of the Deployments"));
+    app.click_name(&deployments.expect("the sidebar has the number of the Deployments"));
     assert_eq!(app.kind().as_deref(), Some("Deployment"));
     // The first row has no selection before the first key.
     app.press("down");
