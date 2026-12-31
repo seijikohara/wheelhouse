@@ -223,7 +223,7 @@ A real cluster needs more time for a list, because the network adds time to each
 
 ### Logs and shells
 
-- **Size of a log:** One log contains at most 100 containers, 50,000 lines, and 64 MiB of text. The limits keep one log from using too much memory.
+- **Size of a log:** One log contains at most 100 containers, 50,000 lines, and 64 MiB of text. The text needs memory, and each container needs a connection to the API server.
 - **Letters in a shell:** Joined emoji and Arabic letters appear one by one, because the terminal draws each character in its own cell.
 
 ### App
