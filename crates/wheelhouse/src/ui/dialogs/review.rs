@@ -26,12 +26,12 @@ use wheelhouse_core::{Changed, Control, DrainProgress, Error, Object, ReviewedCh
 use outcome::{Failure, Outcome, is_unconfirmed, perform_each, possible_changes};
 pub use question::Question;
 
+use super::leave;
 use crate::{
     model::{
         ClusterEvent, ClusterModel,
-        proposal::{Proposal, Proposals, Undo, Work, has_same_content},
+        proposal::{HelmChange, Proposal, Proposals, Undo, Work, has_same_content},
     },
-    quit::Delay,
     ui::{differences::Differences, held_keys, notices},
 };
 
@@ -98,9 +98,10 @@ struct ReviewDialog {
     possible: Vec<Changed>,
     /// Ends the work of the present change.
     control: Control,
-    /// Helm still stores the state of a release after the user stopped its change. The
-    /// app must not quit before the end.
-    stop: Option<Delay>,
+    /// Whether the user stopped a change by Helm that did not end yet.
+    is_stopping: bool,
+    /// The question whether Helm can end without the state of the release.
+    stop_question: Option<DialogId>,
     /// The dialog on the screen. `None` means that the user closed it.
     dialog: Option<DialogId>,
     /// The focus of the dialog itself. The library uses it if the focused element
@@ -153,7 +154,7 @@ fn show(
         move |dialog, _, cx| {
             let this = view.read(cx);
             let title = this.title();
-            let (is_working, is_stopping) = (this.is_working(), this.is_stopping());
+            let (is_working, is_stopping) = (this.is_working(), this.is_stopping);
             let is_ready = this.is_ready(cx);
             let (is_dangerous, needs_button) = (this.is_dangerous(), this.needs_button());
             let label = this.proposal.as_ref().map_or_else(
@@ -207,7 +208,7 @@ fn show(
                     DialogFooter::new()
                         .child(cancel.on_click(move |_, window, cx| {
                             if on_cancel.read(cx).is_working() {
-                                on_cancel.update(cx, ReviewDialog::stop);
+                                ReviewDialog::ask_to_stop(&on_cancel, window, cx);
                             } else {
                                 window.close_dialog(cx);
                                 // The library reports only the end that it causes itself.
@@ -281,7 +282,8 @@ impl ReviewDialog {
             changed: Vec::new(),
             possible: Vec::new(),
             control: Control::default(),
-            stop: None,
+            is_stopping: false,
+            stop_question: None,
             dialog: None,
             dialog_focus: None,
             perform_focus: cx.focus_handle(),
@@ -301,29 +303,31 @@ impl ReviewDialog {
         matches!(self.state, State::Working(_))
     }
 
-    /// Returns whether the app waits for the end of a change that the user stopped.
-    fn is_stopping(&self) -> bool {
-        self.stop.is_some()
+    /// Returns the change if the program `helm` performs it.
+    fn helm_change(&self) -> Option<HelmChange> {
+        self.proposal.as_ref()?.work.helm_change()
     }
 
-    /// Returns whether the command `helm` performs the change.
-    fn changes_release(&self) -> bool {
-        let work = self.proposal.as_ref().map(|proposal| &proposal.work);
-        matches!(
-            work,
-            Some(
-                Work::RollBackRelease(_) | Work::UninstallRelease(_) | Work::UpgradeRelease { .. }
-            )
-        )
+    /// Stops the present change. Asks first if Helm would not store the state of the release.
+    fn ask_to_stop(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let helm = this.read(cx).helm_change();
+        let Some(helm) = helm.filter(|helm| !helm.stores_state()) else {
+            this.update(cx, Self::stop);
+            return;
+        };
+        let view = this.clone();
+        let question = leave::Question::stop(&helm).ask(
+            move |_, cx| view.update(cx, |this, cx| this.stop(cx)),
+            window,
+            cx,
+        );
+        this.update(cx, |this, _| this.stop_question = Some(question));
     }
 
-    /// Stops the present change.
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.control.cancel();
-        if self.changes_release() {
-            self.stop = Some(Delay::new(cx));
-            cx.notify();
-        }
+        self.is_stopping = self.helm_change().is_some();
+        cx.notify();
     }
 
     /// Forgets the dialog that the user closed. After a failure, only the dialog knows the
@@ -724,9 +728,12 @@ impl ReviewDialog {
         let (Some(api), Some(proposal)) = (api, proposal) else {
             return;
         };
-        let running = model.read(cx).begin_change();
-        let changes_release = this.read(cx).changes_release();
+        let helm = proposal.work.helm_change();
+        let changes_release = helm.is_some();
         let control = Control::default();
+        let running = model.update(cx, |model, cx| {
+            model.begin_change(helm, control.clone(), cx)
+        });
         let reviewed = this.update(cx, |this, cx| {
             this.end_requests();
             this.control = control.clone();
@@ -770,14 +777,22 @@ impl ReviewDialog {
                     });
                 }
                 let outcome = work.await;
-                drop(running);
-                view.update(cx, |this, _| this.stop = None);
+                running.finish(outcome.left.is_empty());
+                let question = view.update(cx, |this, _| {
+                    this.is_stopping = false;
+                    this.stop_question.take()
+                });
                 if changes_release {
                     // A failure can leave a new revision too.
                     model.update(cx, |_, cx| cx.emit(ClusterEvent::ReleasesChanged));
                 }
                 // The window can be closed.
-                let _ = cx.update(|window, cx| finish(&view, outcome, window, cx));
+                let _ = cx.update(|window, cx| {
+                    if let Some(question) = question {
+                        window.close_dialog_by_id(question, cx);
+                    }
+                    finish(&view, outcome, window, cx);
+                });
             })
             .detach();
     }

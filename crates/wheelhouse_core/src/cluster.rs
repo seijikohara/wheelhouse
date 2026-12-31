@@ -516,9 +516,8 @@ impl Cluster {
         helm::is_installed(&self.environment)
     }
 
-    /// Returns a Helm release to the given old revision with the command `helm`. After a
-    /// cancellation, Helm has [`HELM_STOP_TIME`](crate::HELM_STOP_TIME) to store the state of
-    /// the release. Otherwise, the release keeps the state `pending-rollback`.
+    /// Returns a Helm release to the given old revision with the command `helm`. Helm ends at
+    /// once after a cancellation, so the release can keep the state `pending-rollback`.
     ///
     /// # Errors
     ///
@@ -529,8 +528,8 @@ impl Cluster {
         self.change_release(command.prepare(self.connection(), &self.context), control)
     }
 
-    /// Deletes a Helm release and its objects with the command `helm`. A cancellation works
-    /// as in [`Self::roll_back_release`].
+    /// Deletes a Helm release and its objects with the command `helm`. Helm ends at once after
+    /// a cancellation, so the release can keep the state `uninstalling` and some objects.
     ///
     /// # Errors
     ///
@@ -557,8 +556,9 @@ impl Cluster {
         self.run_helm(work, control)
     }
 
-    /// Installs the reviewed version of a chart with the reviewed values. A cancellation
-    /// works as in [`Self::roll_back_release`].
+    /// Installs the reviewed version of a chart with the reviewed values. After a
+    /// cancellation, Helm has [`HELM_STOP_TIME`](crate::HELM_STOP_TIME) to store the state of
+    /// the release. Otherwise, the release keeps the state `pending-upgrade`.
     ///
     /// # Errors
     ///

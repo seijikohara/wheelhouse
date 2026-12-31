@@ -1,6 +1,6 @@
 //! Asks before the app discards something that the user would lose.
 
-use std::rc::Rc;
+use std::{iter, rc::Rc};
 
 use gpui_kit::{
     App, InteractiveElement as _, ParentElement as _, Role, SharedString,
@@ -8,13 +8,13 @@ use gpui_kit::{
     component::{
         WindowExt as _,
         button::{Button, ButtonVariants as _},
-        dialog::DialogFooter,
+        dialog::{DialogFooter, DialogId},
         v_flex,
     },
     px,
 };
 
-use crate::ui::elements::paragraph;
+use crate::{model::proposal::HelmChange, ui::elements::paragraph};
 
 const WIDTH: f32 = 440.;
 
@@ -72,19 +72,50 @@ impl Question {
         }
     }
 
+    /// Shows that the app waits for changes by Helm before it quits. `changes` contains the
+    /// names of the clusters.
+    pub fn wait_for_helm(changes: &[(String, HelmChange)]) -> Self {
+        let changes = changes.iter().map(|(cluster, change)| {
+            format!(
+                "Helm still {} the release {} of {cluster}. {}",
+                change.activity(),
+                change.release,
+                change.result_of_stop()
+            )
+        });
+        let wait = "Wheelhouse waits for Helm, and then quits. It stays open if the change fails.";
+        Self {
+            title: "Wheelhouse waits for Helm".into(),
+            leave: "Stop Helm and quit",
+            ..Self::quit(iter::once(wait.to_owned()).chain(changes).collect())
+        }
+    }
+
+    /// Asks before the end of a change that cannot store its state.
+    pub fn stop(change: &HelmChange) -> Self {
+        Self {
+            title: "Stop Helm in the middle of the change?".into(),
+            reasons: vec![change.result_of_stop().into()],
+            stay: "Keep waiting",
+            leave: "Stop Helm",
+            on_stay: Rc::new(|_, _| {}),
+        }
+    }
+
     /// Calls `on_stay` if the user keeps everything.
     pub fn on_stay(mut self, on_stay: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_stay = Rc::new(on_stay);
         self
     }
 
-    /// Shows the question. Only the button that discards calls `on_leave`.
+    /// Shows the question. Only the button that discards calls `on_leave`. The result closes
+    /// a question that has no meaning any more.
     pub fn ask(
         self,
         on_leave: impl Fn(&mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> DialogId {
         let Self {
             title,
             reasons,
@@ -95,7 +126,7 @@ impl Question {
         let on_leave: Answer = Rc::new(on_leave);
         let first = cx.focus_handle();
         let focus = first.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        let dialog = window.open_dialog(cx, move |dialog, _, _| {
             let (on_cancel, on_stay, on_leave) =
                 (on_stay.clone(), on_stay.clone(), on_leave.clone());
             dialog
@@ -141,5 +172,6 @@ impl Question {
         });
         // The dialog takes the focus when it appears for the first time.
         window.defer(cx, move |window, cx| focus.focus(window, cx));
+        dialog
     }
 }

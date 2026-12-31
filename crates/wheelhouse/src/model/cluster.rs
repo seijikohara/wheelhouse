@@ -2,13 +2,17 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    rc::Rc,
+    rc::{Rc, Weak},
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use futures_util::StreamExt as _;
-use gpui_kit::{AppContext as _, Context as ViewContext, EventEmitter, SharedString, Task};
+use futures_channel::oneshot;
+use futures_util::{
+    FutureExt as _, StreamExt as _,
+    future::{LocalBoxFuture, Shared},
+};
+use gpui_kit::{App, AppContext as _, Context as ViewContext, EventEmitter, SharedString, Task};
 use jiff::{SignedDuration, Timestamp};
 use wheelhouse_core::{
     Action, ClusterVersion, Collection, Context, Control, Error, Namespaces, Object, ObjectKey,
@@ -20,10 +24,12 @@ use super::{
     Insight, KindId,
     insight::{Input, RESOLVED_TIME},
     kinds,
+    proposal::HelmChange,
     usage::Usage,
 };
 use crate::{
     engine::{Api, Engine},
+    quit::Delay,
     settings::Settings,
 };
 
@@ -117,16 +123,46 @@ pub struct ClusterModel {
     permissions: HashMap<String, Permissions>,
     /// The end of the time in which the user can change a protected cluster.
     unlocked_until: Option<Timestamp>,
-    /// Each running change has a clone.
-    changes: Rc<()>,
+    /// The changes that did not end yet, and some that ended.
+    changes: Vec<Weak<ActiveChange>>,
     _unlock: Option<Task<()>>,
     _measurement: Option<Task<()>>,
 }
 
-/// A change that the cluster performs now.
+/// A change of the user that did not end yet.
+pub struct ActiveChange {
+    /// `None` means that the app performs the change without `helm`.
+    pub helm: Option<HelmChange>,
+    control: Control,
+    end: Shared<LocalBoxFuture<'static, bool>>,
+}
+
+impl ActiveChange {
+    pub fn stop(&self) {
+        self.control.cancel();
+    }
+
+    /// Waits for the end of the change, and returns whether it succeeded.
+    pub fn end(&self) -> impl Future<Output = bool> + use<> {
+        self.end.clone()
+    }
+}
+
+/// Marks a change as running until the caller drops the value.
 #[must_use]
 pub struct RunningChange {
-    _count: Rc<()>,
+    _change: Rc<ActiveChange>,
+    end: oneshot::Sender<bool>,
+    /// Without the output of the app, `helm` ends in the middle of its work. The app must
+    /// not quit before the end of the program.
+    _delay: Option<Delay>,
+}
+
+impl RunningChange {
+    pub fn finish(self, is_successful: bool) {
+        // Nobody has to wait for the result.
+        let _ = self.end.send(is_successful);
+    }
 }
 
 impl EventEmitter<ClusterEvent> for ClusterModel {}
@@ -159,7 +195,7 @@ impl ClusterModel {
             usage: Usage::default(),
             permissions: HashMap::new(),
             unlocked_until: None,
-            changes: Rc::default(),
+            changes: Vec::new(),
             _unlock: None,
             _measurement: None,
         }
@@ -736,16 +772,33 @@ impl ClusterModel {
         self.api()
     }
 
-    /// Marks a change as running until the caller drops the result.
-    pub fn begin_change(&self) -> RunningChange {
+    /// Marks a change as running until the caller drops the result. `control` ends the change.
+    pub fn begin_change(
+        &mut self,
+        helm: Option<HelmChange>,
+        control: Control,
+        cx: &mut App,
+    ) -> RunningChange {
+        let delay = helm.is_some().then(|| Delay::new(cx));
+        let (sender, receiver) = oneshot::channel();
+        let end = receiver.map(|result| result.unwrap_or(false));
+        let change = Rc::new(ActiveChange {
+            helm,
+            control,
+            end: end.boxed_local().shared(),
+        });
+        self.changes.retain(|change| change.strong_count() > 0);
+        self.changes.push(Rc::downgrade(&change));
         RunningChange {
-            _count: self.changes.clone(),
+            _change: change,
+            end: sender,
+            _delay: delay,
         }
     }
 
-    /// Returns whether the cluster performs a change of the user now.
-    pub fn is_changing(&self) -> bool {
-        Rc::strong_count(&self.changes) > 1
+    /// Returns the changes of the user that did not end yet.
+    pub fn running_changes(&self) -> impl Iterator<Item = Rc<ActiveChange>> {
+        self.changes.iter().filter_map(Weak::upgrade)
     }
 
     /// Allows changes for some time.

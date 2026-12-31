@@ -204,20 +204,32 @@ impl ClusterView {
             .is_some_and(|details| details.read(cx).has_changes(cx))
     }
 
-    /// Describes the work that ends with the app.
+    /// Describes the work that ends with the app. A change by Helm that must not stop is not
+    /// a part of it, because the app waits for the change.
     pub fn unfinished_work(&self, cx: &App) -> Vec<String> {
         let model = self.model.read(cx);
         let name = &model.context().name;
         let shells = self.dock.read(cx).open_shells(cx);
-        let change = model.is_changing().then(|| {
-            format!("A change of {name} is still running. The cluster can keep only a part of it.")
+        let changes = model.running_changes();
+        let changes = changes.filter_map(|change| match &change.helm {
+            None => Some(format!(
+                "A change of {name} is still running. The cluster can keep only a part of it."
+            )),
+            Some(helm) => helm.stores_state().then(|| {
+                let (activity, release) = (helm.activity(), &helm.release);
+                format!(
+                    "Helm still {activity} the release {release} of {name}. Wheelhouse stops \
+                     Helm, and quits after its end. {}",
+                    helm.result_of_stop()
+                )
+            }),
         });
         let yaml = self.has_changes(cx).then(|| leave::lost_yaml(name));
         let shells = (shells > 0).then(|| {
             let shells = format::count(shells, "open shell");
             format!("Wheelhouse ends {shells} of {name}.")
         });
-        change.into_iter().chain(yaml).chain(shells).collect()
+        changes.chain(yaml).chain(shells).collect()
     }
 
     /// Asks whether the app can discard the changed YAML, and then calls `on_leave`.

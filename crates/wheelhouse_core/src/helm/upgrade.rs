@@ -266,7 +266,7 @@ fn changed(release: &Release) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, thread};
+    use std::{fs, thread, time::Instant};
 
     use serde_json::json;
 
@@ -275,7 +275,7 @@ mod tests {
         *,
     };
     use crate::{
-        Cluster, Control, Namespaces,
+        Cluster, Control, HELM_STOP_TIME, Namespaces,
         testing::{FakeServer, eventually},
     };
 
@@ -490,9 +490,10 @@ mod tests {
     }
 
     /// Helm stores the state `failed` after the signal. It first writes to its output, so
-    /// it ends without the state if nobody reads the output any more.
+    /// it ends without the state if nobody reads the output any more. Only an upgrade
+    /// handles the signal. A rollback and a removal end at once.
     #[test]
-    fn a_stopped_change_leaves_time_to_store_its_state() {
+    fn a_stopped_upgrade_has_time_to_store_its_state() {
         let server = server(&[]);
         write_helm(&server, 3);
         let cluster = server.connect();
@@ -502,8 +503,10 @@ mod tests {
             .unwrap();
         let folder = server.folder.path().display();
         let script = format!(
-            "trap 'echo canceled; echo canceled >&2; sleep 1; \
+            "if [ \"$1\" = upgrade ]; then\n\
+             trap 'echo canceled; echo canceled >&2; sleep 1; \
              echo \"$1\" >> \"{folder}/failed\"; exit 1' TERM\n\
+             fi\n\
              echo \"$1\" >> '{folder}/started'\n\
              while :; do sleep 0.1; done"
         );
@@ -517,18 +520,20 @@ mod tests {
         ];
         for (index, change) in changes.into_iter().enumerate() {
             let control = Control::default();
-            let result = thread::scope(|scope| {
+            let (result, time) = thread::scope(|scope| {
                 let result = scope.spawn(|| change(&control));
                 eventually("the start of helm", || {
                     (read(&server, "started").lines().count() > index).then_some(())
                 });
+                let start = Instant::now();
                 control.cancel();
-                result.join().unwrap()
+                (result.join().unwrap(), start.elapsed())
             });
             // The release can contain a part of the change.
             assert_eq!(result, Err(Error::Unconfirmed(Box::new(Error::Canceled))));
-            assert_eq!(read(&server, "failed"), read(&server, "started"));
+            assert!(time < HELM_STOP_TIME, "{time:?}");
         }
-        assert_eq!(read(&server, "failed"), "upgrade\nrollback\nuninstall\n");
+        assert_eq!(read(&server, "started"), "upgrade\nrollback\nuninstall\n");
+        assert_eq!(read(&server, "failed"), "upgrade\n");
     }
 }

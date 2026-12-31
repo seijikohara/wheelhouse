@@ -528,15 +528,19 @@ For a user with the authentication provider `oidc`, Wheelhouse gives a valid tok
 The cluster does not check a rollback or a removal before you confirm it. Wheelhouse offers no undo for the three changes.
 After an upgrade, you can return to the previous revision with **Roll back…**.
 
-If you click **Stop** during one of the three changes, Helm has 10 seconds to store the state of the release.
-After the 10 seconds, Wheelhouse ends `helm`.
+The button **Stop** ends a running change:
 
-
-- **Stored state:** The release gets the state `failed`, and it can contain a part of the change. You can change the release again.
-- **No stored state:** The release keeps a state such as `pending-upgrade`, and Helm refuses the next change.
-- **Quit during the stop:** The window closes, and the app quits after Helm ended.
+- **Stop an upgrade:** Helm has 10 seconds to store the state of the release. The release gets the state `failed`, and it can contain a part of the change. You can change the release again.
+- **Stop an upgrade that does not end:** After the 10 seconds, Wheelhouse ends `helm`. The release keeps the state `pending-upgrade`, and Helm refuses the next upgrade.
+- **Stop a rollback:** Wheelhouse asks first, because Helm ends at once. The release can keep the state `pending-rollback`. Helm refuses an upgrade until another rollback succeeds.
+- **Stop a removal:** Wheelhouse asks first, because Helm ends at once. The release can keep the state `uninstalling` and a part of its objects. To delete the rest, uninstall the release again.
 
 Read the state with `helm history` before you change the release again.
+
+If you quit Wheelhouse during a change by Helm, the app waits for the end of `helm`:
+
+- **During an upgrade:** Wheelhouse asks first. After you confirm, it stops the upgrade in the same way as **Stop**.
+- **During a rollback or a removal:** A message shows that Wheelhouse waits, and the app quits after a successful change. If the change fails, the app stays open. To end the change at once, click **Stop Helm and quit**.
 
 ### Upgrade a Helm release
 

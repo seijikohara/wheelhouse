@@ -375,7 +375,7 @@ impl TestApp<'_> {
     }
 
     /// Opens the dialog that returns a release to an earlier revision.
-    fn ask_to_roll_back(&mut self) {
+    pub(super) fn ask_to_roll_back(&mut self) {
         self.press("cmd-6");
         self.press("end");
         self.click(3_usize);

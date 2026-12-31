@@ -1,8 +1,8 @@
 //! The changes that a user can review before the app performs them.
 
 use wheelhouse_core::{
-    Change, ChartLocation, Content, DrainOptions, DrainPlan, Error, Object, ObjectRef, Propagation,
-    Release, ReleaseStore, ReviewedUpgrade,
+    Change, ChartLocation, Content, DrainOptions, DrainPlan, Error, HELM_STOP_TIME, Object,
+    ObjectRef, Propagation, Release, ReleaseStore, ReviewedUpgrade,
 };
 use wheelhouse_insight::{self as insight, Operation, RelationKind};
 
@@ -35,6 +35,77 @@ pub enum Work {
         /// The values and the objects before and after the upgrade.
         documents: Vec<Document>,
     },
+}
+
+/// A command of Helm that changes a release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HelmCommand {
+    Upgrade,
+    RollBack,
+    Uninstall,
+}
+
+/// A change by the program `helm`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HelmChange {
+    pub command: HelmCommand,
+    /// The name of the release.
+    pub release: String,
+}
+
+impl HelmChange {
+    /// Returns whether Helm stores the state of the release after a stop. The other commands
+    /// do not handle the signal, so they end at once.
+    pub fn stores_state(&self) -> bool {
+        self.command == HelmCommand::Upgrade
+    }
+
+    /// Describes the running change for a sentence that starts with "Helm still".
+    pub fn activity(&self) -> &'static str {
+        match self.command {
+            HelmCommand::Upgrade => "upgrades",
+            HelmCommand::RollBack => "rolls back",
+            HelmCommand::Uninstall => "removes",
+        }
+    }
+
+    /// Explains the state of the release after a stop, and the next step.
+    pub fn result_of_stop(&self) -> String {
+        let release = &self.release;
+        match self.command {
+            HelmCommand::Upgrade => format!(
+                "Helm has at most {} seconds to store the state of the release {release}. The \
+                 release then has the state failed, and can contain a part of the change.",
+                HELM_STOP_TIME.as_secs()
+            ),
+            HelmCommand::RollBack => format!(
+                "After a stop, the release {release} can keep the state pending-rollback and a \
+                 part of the change. Helm then refuses an upgrade until another rollback succeeds."
+            ),
+            HelmCommand::Uninstall => format!(
+                "After a stop, the release {release} can keep the state uninstalling and a part \
+                 of its objects. To delete the rest, uninstall the release again."
+            ),
+        }
+    }
+}
+
+impl Work {
+    /// Returns the change if the program `helm` performs it.
+    pub fn helm_change(&self) -> Option<HelmChange> {
+        let (command, release) = match self {
+            Self::Changes(_) | Self::Drain { .. } => return None,
+            Self::UpgradeRelease { reviewed, .. } => {
+                (HelmCommand::Upgrade, &reviewed.after.release)
+            }
+            Self::RollBackRelease(release) => (HelmCommand::RollBack, &**release),
+            Self::UninstallRelease(release) => (HelmCommand::Uninstall, &**release),
+        };
+        Some(HelmChange {
+            command,
+            release: release.name.clone(),
+        })
+    }
 }
 
 /// How the user can return to the earlier state.

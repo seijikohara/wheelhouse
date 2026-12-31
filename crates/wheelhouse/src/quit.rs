@@ -17,8 +17,8 @@ use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Global};
 
 use crate::ui::Shell;
 
-/// Delays the end of the app until the caller drops the value. The work must end soon,
-/// because the app has no window during the delay.
+/// Delays the end of the app until the caller drops the value. The app has no window during
+/// the delay, so the window must stop long work before it closes.
 pub struct Delay {
     _end: UnboundedSender<()>,
 }

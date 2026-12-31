@@ -15,7 +15,7 @@ pub mod schedule;
 pub mod secret;
 pub mod usage;
 
-pub use cluster::{ClusterEvent, ClusterModel, Connection, Destination, DetailTab};
+pub use cluster::{ActiveChange, ClusterEvent, ClusterModel, Connection, Destination, DetailTab};
 pub use insight::{Insight, Item};
 pub use kinds::KindId;
 

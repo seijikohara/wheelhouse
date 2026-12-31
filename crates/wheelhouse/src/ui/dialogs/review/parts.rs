@@ -18,9 +18,7 @@ use gpui_kit::{
     px,
 };
 use jiff::Timestamp;
-use wheelhouse_core::{
-    Changed, DrainPod, DrainProgress, Error, HELM_STOP_TIME, ObjectRef, RemainingPod, Revision,
-};
+use wheelhouse_core::{Changed, DrainPod, DrainProgress, Error, ObjectRef, RemainingPod, Revision};
 
 use super::{Failure, Preview, Question, ReviewDialog, State, outcome::is_unconfirmed};
 use crate::{
@@ -572,11 +570,9 @@ impl Render for ReviewDialog {
             State::Working(Some(progress)) => Some(self.render_progress(progress, cx)),
             _ => None,
         };
-        let stopping = self.is_stopping().then(|| {
-            let text = format!(
-                "Helm has at most {} seconds to store the state of the release.",
-                HELM_STOP_TIME.as_secs()
-            );
+        let stopped = self.helm_change().filter(|_| self.is_stopping);
+        let stopping = stopped.map(|change| {
+            let text = change.result_of_stop();
             paragraph(text.clone())
                 .id("stopping")
                 .test_support()

@@ -1,6 +1,7 @@
 //! Tests of the window with invented clusters.
 
 mod failures;
+mod stopping;
 
 use std::{sync::Arc, time::Duration};
 

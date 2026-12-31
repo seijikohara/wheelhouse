@@ -54,8 +54,9 @@ const TOKEN_LIFE: SignedDuration = SignedDuration::from_mins(5);
 /// The working folder of `helm`. macOS keeps the folder empty. In another folder, some
 /// versions of Helm prefer a local folder with the name of the chart to the repository.
 const FOLDER: &str = "/var/empty";
-/// The time that `helm` has to store the state of a release after the user stopped a change.
-/// Without the state, Helm refuses the next change of the release.
+/// The time that `helm` has to store the state of a release after the user stopped an upgrade.
+/// Without the state, Helm refuses the next upgrade of the release. The other commands of Helm
+/// do not store a state after a stop.
 pub const HELM_STOP_TIME: Duration = Duration::from_secs(10);
 
 /// The type of the objects in which Helm stores a release.
@@ -511,8 +512,8 @@ impl Program<'_> {
         self.read(finished)
     }
 
-    /// Runs the program for a change. After a cancellation, Helm has [`HELM_STOP_TIME`] to
-    /// store the state of the release.
+    /// Runs the program for a change. After a cancellation, an upgrade has [`HELM_STOP_TIME`]
+    /// to store the state of the release. The other commands end at once.
     pub async fn perform(
         self,
         environment: &ShellEnvironment,
