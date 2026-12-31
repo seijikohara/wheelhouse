@@ -24,7 +24,7 @@ const RESTARTED_AT: &str = "kubectl.kubernetes.io/restartedAt";
 /// The annotation of a job that a person started.
 const INSTANTIATE: &str = "cronjob.kubernetes.io/instantiate";
 /// The labels that the job controller adds to the pods of a job.
-const JOB_LABELS: [&str; 4] = [
+pub(crate) const JOB_LABELS: [&str; 4] = [
     "controller-uid",
     "job-name",
     "batch.kubernetes.io/controller-uid",
@@ -544,6 +544,14 @@ impl Changer<'_> {
                 Err(error) => return Err(error),
             };
             self.compare(index, reference, before.as_ref(), Same::Content)?;
+            if before.as_ref().is_some_and(is_ending) {
+                return Err(Error::NotPossible(format!(
+                    "The cluster still deletes the {} {:?}. Wait until it disappears, and \
+                     review the change again",
+                    object.kind(),
+                    object.name()
+                )));
+            }
             let patch = object.json().clone();
             let patch = match &before {
                 Some(before) => tie(patch, before, Same::Content),
@@ -896,6 +904,11 @@ fn copy_of(job: &Object) -> Result<Object, Error> {
         },
         "spec": spec,
     }))
+}
+
+/// Returns whether the cluster deletes an object. A change of the object has no use.
+fn is_ending(object: &Object) -> bool {
+    object.json()["metadata"]["deletionTimestamp"].is_string()
 }
 
 /// Describes the change of one value. `None` removes the value.

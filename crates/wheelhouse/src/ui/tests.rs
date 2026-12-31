@@ -1384,6 +1384,73 @@ impl TestApp<'_> {
 }
 
 #[gpui_kit::test]
+fn a_deleted_object_can_be_created_again(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let names = [("Secret", "api-credentials"), ("ConfigMap", "api-settings")];
+    let before = names.map(|(kind, name)| app.json(kind, name));
+    let objects = names.map(|(kind, name)| app.object(kind, name));
+    app.run_all(ObjectCommand::Delete, &objects);
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert!(
+        app.engine
+            .staging
+            .json("Secret", "api-credentials")
+            .is_none()
+    );
+
+    app.click("create-again");
+    let text = |app: &TestApp<'_>| {
+        app.shell.read_with(app.cx, |shell, cx| {
+            let dialog = shell.manifest.as_ref().and_then(|dialog| dialog.upgrade());
+            dialog.unwrap().read(cx).text(cx)
+        })
+    };
+    let shown = text(&app);
+    assert!(shown.contains("name: api-credentials") && shown.contains("name: api-settings"));
+    assert!(
+        !shown.contains("resourceVersion") && !shown.contains("uid"),
+        "{shown}"
+    );
+    // The text hides the values of the Secret.
+    for value in before[0]["data"].as_object().unwrap().values() {
+        assert!(!shown.contains(value.as_str().unwrap()), "{shown}");
+    }
+    // The text is the last copy, so the app does not drop it without a question.
+    app.click("cancel-manifest");
+    app.click("stay");
+    app.wait(Duration::from_secs(1));
+
+    // Nothing changes before the review.
+    assert!(
+        app.engine
+            .staging
+            .json("ConfigMap", "api-settings")
+            .is_none()
+    );
+    app.click("review-manifest");
+    app.wait(Duration::from_secs(1));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    for ((kind, name), before) in names.into_iter().zip(before) {
+        assert_eq!(app.json(kind, name)["data"], before["data"], "{name}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_hidden_value_does_not_reach_the_cluster(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.open_manifest();
+    app.input("{apiVersion: v1, kind: Secret, metadata: {name: other}, data: {token: (hidden)}}");
+    app.click("review-manifest");
+    assert!(!app.has("perform"));
+    let problem = app.shown_in("manifest-problem");
+    assert!(problem.contains("a hidden value"), "{problem}");
+}
+
+#[gpui_kit::test]
 fn another_attempt_deletes_only_the_remaining_objects(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("staging");

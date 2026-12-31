@@ -832,3 +832,85 @@ fn a_protected_context_refuses_every_change() {
     perform(&cluster, &changes[5]);
     assert_eq!(test.get("deployment/web")["spec"]["replicas"], 0);
 }
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn a_deleted_object_can_come_back_from_its_definition() {
+    let test = TestCluster::new("again");
+    let (cluster, control) = (test.connect(), Control::default());
+    let pod = "{metadata: {labels: {app: a}}, spec: {restartPolicy: Never, \
+               containers: [{name: main, image: 'example.com/a:1'}]}}";
+    test.apply(&format!(
+        "{}---\napiVersion: v1\nkind: Service\nmetadata: {{name: web}}\n\
+         spec: {{ports: [{{port: 80}}]}}\n\
+         ---\napiVersion: batch/v1\nkind: Job\nmetadata: {{name: report}}\n\
+         spec: {{template: {pod}}}\n\
+         ---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata: {{name: files}}\n\
+         spec: {{accessModes: [ReadWriteOnce], resources: {{requests: {{storage: 1Gi}}}}}}\n\
+         ---\napiVersion: v1\nkind: Secret\nmetadata: {{name: token}}\n\
+         stringData: {{token: hunter2}}\n",
+        deployment("1", 1)
+    ));
+    let types = [
+        ("Deployment", deployments(), "web"),
+        (
+            "Service",
+            ResourceType::namespaced("", "v1", "Service", "services"),
+            "web",
+        ),
+        (
+            "Job",
+            ResourceType::namespaced("batch", "v1", "Job", "jobs"),
+            "report",
+        ),
+        (
+            "PersistentVolumeClaim",
+            ResourceType::namespaced("", "v1", "PersistentVolumeClaim", "persistentvolumeclaims"),
+            "files",
+        ),
+        ("Secret", ResourceType::secrets(), "token"),
+    ];
+    for (kind, resource, name) in types {
+        let object = ObjectRef::new(resource, Some(&test.namespace), name);
+        let deleted = perform(
+            &cluster,
+            &Change::Delete {
+                object: object.clone(),
+                propagation: Propagation::Background,
+                grace_seconds: None,
+            },
+        );
+        eventually(kind, || cluster.object(&object, &control).err());
+        let before = deleted.before.unwrap();
+        let change = Change::Apply {
+            objects: vec![before.definition().unwrap()],
+            is_forced: false,
+        };
+        let created = perform(&cluster, &change);
+        assert_eq!(created.before, None, "{kind}");
+        let after = created.after.unwrap();
+        assert_ne!(after.uid(), before.uid(), "{kind}");
+        assert_eq!(after.values(), before.values(), "{kind}");
+    }
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn an_object_does_not_change_during_its_deletion() {
+    let test = TestCluster::new("ending");
+    let cluster = test.connect();
+    let map = |finalizers: &str| {
+        format!(
+            "apiVersion: v1\nkind: ConfigMap\n\
+             metadata: {{name: settings, namespace: {}, finalizers: [{finalizers}]}}\n",
+            test.namespace
+        )
+    };
+    test.apply(&map("example.com/keep"));
+    test.kubectl(&["delete", "configmap", "settings", "--wait=false"]);
+    let error = try_perform(&cluster, &apply(&map(""), false)).unwrap_err();
+    assert!(error.to_string().contains("still deletes"), "{error}");
+    let patch = r#"--patch={"metadata":{"finalizers":null}}"#;
+    test.kubectl(&["patch", "configmap", "settings", "--type=merge", patch]);
+    try_perform(&cluster, &apply(&map(""), false)).unwrap();
+}

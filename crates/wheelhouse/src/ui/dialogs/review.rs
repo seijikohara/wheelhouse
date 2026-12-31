@@ -21,7 +21,7 @@ use gpui_kit::{
     },
     px,
 };
-use wheelhouse_core::{Changed, Control, DrainProgress, Error, ReviewedChange};
+use wheelhouse_core::{Changed, Control, DrainProgress, Error, Object, ReviewedChange};
 
 use outcome::{Failure, Outcome, is_unconfirmed, perform_each, possible_changes};
 pub use question::Question;
@@ -705,6 +705,10 @@ fn complete(view: &Entity<ReviewDialog>, window: &mut Window, cx: &mut App) {
     }
     let Some(proposal) = proposal else { return };
     let undo = match proposal.undo {
+        Undo::CreateAgain => {
+            offer_new_creation(&model, proposal.done, &changed, window, cx);
+            return;
+        }
         Undo::Impossible => None,
         Undo::Opposite(opposite) => Some(*opposite),
         Undo::Restore => restoration(&model, &changed, cx),
@@ -718,6 +722,31 @@ fn complete(view: &Entity<ReviewDialog>, window: &mut Window, cx: &mut App) {
             cx,
         ),
     }
+}
+
+/// Offers to create the deleted objects again. Only the message keeps their content.
+fn offer_new_creation(
+    model: &Entity<ClusterModel>,
+    title: String,
+    changed: &[Changed],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let deleted = changed.iter().filter(|changed| changed.after.is_none());
+    let deleted: Vec<Object> = deleted
+        .filter_map(|changed| changed.before.clone())
+        .collect();
+    // Another person deleted the objects first.
+    if deleted.is_empty() {
+        notices::inform(title, window, cx);
+        return;
+    }
+    let model = model.clone();
+    let create = move |_: &mut Window, cx: &mut App| {
+        let deleted = deleted.clone();
+        model.update(cx, |_, cx| cx.emit(ClusterEvent::CreateAgain(deleted)));
+    };
+    notices::offer_new_creation(title, create, window, cx);
 }
 
 /// Returns whether a change has an effect that an undo can remove.

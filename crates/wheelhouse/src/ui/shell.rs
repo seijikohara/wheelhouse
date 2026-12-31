@@ -17,7 +17,9 @@ use super::{
     ClusterView,
     contexts::ContextsPage,
     dialogs::{self, manifest::ManifestDialog},
+    elements::plain,
     namespaces::NamespacePicker,
+    notices,
 };
 use crate::{
     actions::{
@@ -60,7 +62,7 @@ pub struct Shell {
     /// The open list of namespaces.
     pub(super) namespaces: Option<Entity<NamespacePicker>>,
     /// The latest dialog for new YAML.
-    manifest: Option<WeakEntity<ManifestDialog>>,
+    pub(super) manifest: Option<WeakEntity<ManifestDialog>>,
     closing: Closing,
     _subscriptions: Vec<Subscription>,
 }
@@ -179,11 +181,20 @@ impl Shell {
         let engine = self.engine.clone();
         let model = cx.new(|cx| ClusterModel::new(engine, context, cx));
         cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&model, window, |this, _, event, window, cx| {
-            if matches!(event, ClusterEvent::ServerChanged) {
-                this.read_contexts(window, cx);
-            }
-        })
+        cx.subscribe_in(
+            &model,
+            window,
+            |this, model, event, window, cx| match event {
+                ClusterEvent::ServerChanged => this.read_contexts(window, cx),
+                ClusterEvent::CreateAgain(objects) => {
+                    match dialogs::manifest::open_again(model, objects, window, cx) {
+                        Ok(dialog) => this.manifest = Some(dialog),
+                        Err(error) => notices::refuse(plain(&error), window, cx),
+                    }
+                }
+                _ => {}
+            },
+        )
         .detach();
         let shell = cx.weak_entity();
         self.tabs

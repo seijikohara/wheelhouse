@@ -205,6 +205,20 @@ const OTHER: &[(&str, Act)] = &[
         scene.open("staging")?;
         scene.press("cmd-2 down shift-down shift-down cmd-backspace")
     }),
+    ("other-deleted", |scene| {
+        scene.open("staging")?;
+        scene.press("cmd-2 down shift-down cmd-backspace")?;
+        scene.click("perform")?;
+        scene.wait(Duration::from_secs(1));
+        Ok(())
+    }),
+    ("other-create-again", |scene| {
+        scene.open("staging")?;
+        scene.press("cmd-2 down shift-down cmd-backspace")?;
+        scene.click("perform")?;
+        scene.wait(Duration::from_secs(1));
+        scene.click("create-again")
+    }),
     ("other-delete-refused", |scene| {
         scene.open("staging")?;
         let forbidden = Error::Forbidden(

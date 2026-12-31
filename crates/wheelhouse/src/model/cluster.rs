@@ -87,6 +87,8 @@ pub enum ClusterEvent {
     Restarted,
     /// Helm worked on a release. No watch reports the changes of releases.
     ReleasesChanged,
+    /// The user wants to create deleted objects again.
+    CreateAgain(Vec<Object>),
     /// A context leads to another server than at the time of its selection, so the user
     /// must select it again.
     ServerChanged,

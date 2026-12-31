@@ -166,6 +166,8 @@ impl ClusterView {
                     page.update(cx, |page, cx| page.read(window, cx));
                 }
             }
+            // The window opens the dialog.
+            ClusterEvent::CreateAgain(_) => {}
             // The comparison reports the servers of other contexts, too.
             ClusterEvent::ServerChanged if self.model.read(cx).api().is_some() => {}
             ClusterEvent::ServerChanged => {

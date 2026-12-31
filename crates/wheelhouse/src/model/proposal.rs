@@ -38,6 +38,8 @@ pub enum Undo {
     Opposite(Box<Proposal>),
     /// The app restores the content before the change.
     Restore,
+    /// The user can create the deleted objects again. They start without their state.
+    CreateAgain,
 }
 
 /// A change with its explanation.
@@ -631,11 +633,20 @@ impl<'a> Proposals<'a> {
         Proposal {
             commands: commands.collect(),
             is_dangerous: true,
+            undo: Undo::CreateAgain,
             name,
             ..Proposal::new(
                 title,
                 "Delete",
-                format!("{explanation} You cannot undo the deletion."),
+                format!(
+                    "{explanation} You cannot undo the deletion. You can only create {} again \
+                     from the YAML.",
+                    if objects.len() == 1 {
+                        "the object"
+                    } else {
+                        "the objects"
+                    }
+                ),
                 Work::Changes(changes.collect()),
                 done,
             )

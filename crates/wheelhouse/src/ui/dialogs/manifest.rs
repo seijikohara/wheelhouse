@@ -1,8 +1,9 @@
 //! Reads the YAML of new or changed objects.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
-    Render, SharedString, Styled as _, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -13,7 +14,7 @@ use gpui_kit::{
     },
     div, px,
 };
-use wheelhouse_core::Object;
+use wheelhouse_core::{Error, Object};
 
 use super::{
     leave,
@@ -21,7 +22,10 @@ use super::{
 };
 use crate::{
     assets::IconName,
-    model::ClusterModel,
+    model::{
+        ClusterModel,
+        secret::{has_hidden_values, readable_yaml, restore_values},
+    },
     theme::CAPTION,
     ui::elements::{banner, paragraph, plain},
 };
@@ -35,6 +39,8 @@ pub struct ManifestDialog {
     editor: Entity<EditorState>,
     /// The text of the latest file. The user can read it again at any time.
     file: SharedString,
+    /// The deleted objects whose values the text hides.
+    originals: Vec<Object>,
     problem: Option<String>,
     dialog: Option<DialogId>,
 }
@@ -45,10 +51,38 @@ pub fn open(
     window: &mut Window,
     cx: &mut App,
 ) -> WeakEntity<ManifestDialog> {
+    show(model, String::new(), Vec::new(), window, cx)
+}
+
+/// Shows the definitions of deleted objects, so the user can create them again.
+///
+/// # Errors
+///
+/// Returns an error if an object has no type.
+pub fn open_again(
+    model: &Entity<ClusterModel>,
+    deleted: &[Object],
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<WeakEntity<ManifestDialog>, Error> {
+    let objects = deleted.iter().map(Object::definition);
+    let objects: Vec<Object> = objects.collect::<Result<_, _>>()?;
+    let texts: Vec<String> = objects.iter().map(readable_yaml).collect();
+    Ok(show(model, texts.join("---\n"), objects, window, cx))
+}
+
+fn show(
+    model: &Entity<ClusterModel>,
+    text: String,
+    originals: Vec<Object>,
+    window: &mut Window,
+    cx: &mut App,
+) -> WeakEntity<ManifestDialog> {
     let editor = cx.new(|cx| {
         EditorState::new(window, cx)
             .language("yaml")
             .line_number(true)
+            .default_value(text)
     });
     let view = cx.new(|cx| {
         cx.observe(&editor, |_, _, cx| cx.notify()).detach();
@@ -56,6 +90,7 @@ pub fn open(
             model: model.clone(),
             editor: editor.clone(),
             file: SharedString::default(),
+            originals,
             problem: None,
             dialog: None,
         }
@@ -109,6 +144,17 @@ pub fn open(
     view.downgrade()
 }
 
+/// Returns an object with the values that the text hides.
+fn with_values(object: Object, originals: &[Object]) -> Object {
+    let original = originals
+        .iter()
+        .find(|original| original.kind() == object.kind() && original.key() == object.key());
+    original.map_or_else(
+        || object.clone(),
+        |original| restore_values(&object, original),
+    )
+}
+
 impl ManifestDialog {
     /// Returns whether the user would lose text.
     fn has_changes(&self, cx: &App) -> bool {
@@ -121,6 +167,11 @@ impl ManifestDialog {
         let is_open = self.dialog.is_some();
         (is_open && self.has_changes(cx))
             .then(|| leave::lost_yaml(&self.model.read(cx).context().name))
+    }
+
+    #[cfg(test)]
+    pub fn text(&self, cx: &App) -> String {
+        self.editor.read(cx).value().to_string()
     }
 
     fn close(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
@@ -144,7 +195,22 @@ impl ManifestDialog {
             let this = this.read(cx);
             (this.model.clone(), this.editor.read(cx).value())
         };
-        let problem = match Object::parse_manifest(&text) {
+        let objects = Object::parse_manifest(&text).map(|objects| {
+            let originals = &this.read(cx).originals;
+            objects
+                .into_iter()
+                .map(|object| with_values(object, originals))
+                .collect::<Vec<_>>()
+        });
+        let hidden = |objects: &[Object]| {
+            let object = objects.iter().find(|object| has_hidden_values(object));
+            object.map(|object| object.name().to_owned())
+        };
+        let problem = match objects {
+            Ok(objects) if let Some(name) = hidden(&objects) => format!(
+                "The Secret {name:?} contains a hidden value that Wheelhouse does not know. Enter \
+                 the value, or use the original name, namespace, and key."
+            ),
             Ok(objects) if objects.is_empty() => "The text describes no object.".to_owned(),
             Ok(objects) => {
                 let question = Question::Apply {
@@ -222,10 +288,14 @@ impl ManifestDialog {
 
 impl Render for ManifestDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let problem = self
-            .problem
-            .clone()
-            .map(|problem| banner(IconName::OctagonAlert, cx.theme().red, problem, cx));
+        let problem = self.problem.clone().map(|problem| {
+            div()
+                .id("manifest-problem")
+                .test_support()
+                .role(Role::Note)
+                .aria_label(problem.clone())
+                .child(banner(IconName::OctagonAlert, cx.theme().red, problem, cx))
+        });
         v_flex()
             .gap_3()
             .child(paragraph(

@@ -46,6 +46,7 @@ mod collection;
 mod connection;
 mod control;
 mod credentials;
+mod definition;
 mod discovery;
 mod drain;
 mod engine;

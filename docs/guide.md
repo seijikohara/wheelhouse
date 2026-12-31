@@ -379,6 +379,7 @@ Wheelhouse then reads the remaining objects again, and shows the new differences
 Read them before you click the button again. Another click changes only the remaining objects.
 
 After some changes, a message with the button **Undo** appears for 20 seconds. The undo also opens the dialog first.
+After a deletion, the message contains the button [**Create again…**](#create-a-deleted-object-again).
 
 | Command | Result | Undo | Check by the cluster |
 | --- | --- | --- | --- |
@@ -392,7 +393,7 @@ After some changes, a message with the button **Undo** appears for 20 seconds. T
 | **Drain…** | Closes a node, and stops its pods. The pods of DaemonSets stay. | Only the closed node opens again. | Yes, each pod alone |
 | **Edit**, **Apply YAML…** | Changes or creates objects. | Yes, but not after the creation of an object | Yes |
 | **Add a value…**, **Change the value…**, **Remove the value…** | Changes one value of a ConfigMap or a Secret. | Yes | Yes |
-| **Delete…** | Deletes the selected objects and the objects that they own. | No | Yes |
+| **Delete…** | Deletes the selected objects and the objects that they own. | No, but you can [create them again](#create-a-deleted-object-again) | Yes |
 
 To delete a namespace or a custom type, you must enter its name, because the deletion also removes all its objects.
 You can delete only one of them at a time.
@@ -400,6 +401,21 @@ You can delete only one of them at a time.
 A command is gray if you have no permission for it or if the context is protected.
 Point to a button to read the reason. A menu shows the reason at its end.
 While you see all namespaces, only the cluster checks the permissions in a namespace. The dialog shows its answer.
+
+### Create a deleted object again
+
+After a deletion, a message with the button **Create again…** appears for 20 seconds.
+
+1. Click **Create again…**. The dialog **Apply YAML** shows the objects as they were before the deletion.
+2. Change the text if necessary.
+3. Click **Review changes…**, and read the differences.
+4. Click **Apply**.
+
+- **Removed fields:** The text does not contain the fields that the cluster added, such as `uid`, `resourceVersion`, `status`, and the address of a Service.
+- **Lost content:** The new object starts without the data and the state of the deleted one. A new namespace is empty, and a new PersistentVolumeClaim has no files.
+- **Owned objects:** The text contains only the objects that you selected. A Deployment creates its pods again.
+- **Secrets:** The text **(hidden)** stands for each value. Wheelhouse keeps the values in memory until you close the dialog, and fills them in when you review the changes. Keep the name, the namespace, and the keys.
+- **Unfinished deletion:** The cluster can need some time to delete an object. Until then, the review reports that the cluster still deletes it.
 
 ### Edit YAML
 

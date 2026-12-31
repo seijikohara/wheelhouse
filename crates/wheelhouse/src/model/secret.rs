@@ -83,6 +83,16 @@ pub fn restore_values(edited: &Object, original: &Object) -> Object {
     Object::new(json).unwrap_or_else(|_| edited.clone())
 }
 
+/// Returns whether an object contains the text in the place of a value. The cluster would
+/// store the text.
+pub fn has_hidden_values(object: &Object) -> bool {
+    let is_hidden = |value: &Value| value == HIDDEN || value == NEW;
+    let mut parts = PARTS
+        .iter()
+        .filter_map(|part| object.json()[part].as_object());
+    object.kind() == "Secret" && parts.any(|values| values.values().any(is_hidden))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -127,6 +137,7 @@ mod tests {
         let edited = Object::parse_manifest(&text).unwrap().remove(0);
         let restored = restore_values(&edited, &secret);
         assert_eq!(restored.json()["data"]["token"], VALUE);
+        assert!(has_hidden_values(&edited) && !has_hidden_values(&restored));
         assert_eq!(restored.json()["metadata"]["labels"]["a"], "b");
         assert_eq!(
             restored.json().pointer(LAST_APPLIED),
