@@ -90,7 +90,8 @@ A user in a kubeconfig file can have the authentication provider `oidc`.
 Wheelhouse uses the `id-token` of the user. After its end, Wheelhouse requests a new token with the `refresh-token`.
 
 - **Storage:** Wheelhouse keeps the new tokens only in memory, and never writes them to the kubeconfig file.
-- **Refresh tokens for one use:** Some identity providers accept a refresh token only once. `kubectl` then needs a new sign-in after Wheelhouse used the token.
+- **Shared tokens:** All contexts with the same user share the new tokens until you quit Wheelhouse.
+- **Refresh tokens for one use:** Some identity providers accept a refresh token only once. After Wheelhouse used the token, `kubectl` and the next start of Wheelhouse need a new sign-in.
 - **Certificate:** macOS must trust the certificate of the identity provider. Wheelhouse ignores `idp-certificate-authority` in the kubeconfig file.
 - **After a new sign-in:** Select **File** > **Reconnect**. Wheelhouse then reads the tokens of the kubeconfig file again.
 

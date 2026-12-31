@@ -3,32 +3,56 @@
 //! The kube crate requests the new token, and keeps it only in memory. The app never
 //! writes it to the kubeconfig.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+};
 
 use kube::{
     Config,
     client::{ConfigExt as _, middleware::AuthLayer, oidc_errors},
     config::AuthInfo,
 };
-use tokio::sync::Mutex;
 
 use crate::{Context, Error, error::ProgramMessage};
 
 /// The name of the provider in a kubeconfig.
 pub(crate) const PROVIDER: &str = "oidc";
 const ISSUER: &str = "idp-issuer-url";
+const CLIENT: &str = "client-id";
 const CLIENT_SECRET: &str = "client-secret";
+const REFRESH_TOKEN: &str = "refresh-token";
+
+/// The sessions of all users since the start of the app. Some providers accept a refresh
+/// token only once, so a second session with the same token would fail.
+static SESSIONS: LazyLock<Mutex<HashMap<Key, Arc<AuthLayer>>>> = LazyLock::new(Mutex::default);
+
+/// Identifies a session. The refresh token is the one in the kubeconfig, so the next
+/// sign-in of the user starts another session. The type has no debug output, because it
+/// contains the token.
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    issuer: String,
+    client: String,
+    refresh_token: String,
+}
+
+impl Key {
+    /// Returns `None` if the kubeconfig contains no refresh token. Nothing else in it
+    /// identifies the user.
+    fn of(settings: &HashMap<String, String>) -> Option<Self> {
+        let value = |name: &str| settings.get(name).cloned();
+        Some(Self {
+            issuer: value(ISSUER).unwrap_or_default(),
+            client: value(CLIENT).unwrap_or_default(),
+            refresh_token: value(REFRESH_TOKEN)?,
+        })
+    }
+}
 
 /// A user with a token of an identity provider.
 pub(crate) struct OidcUser {
     context: Context,
-    session: Mutex<Option<Session>>,
-}
-
-struct Session {
-    /// The settings of the kubeconfig at the start of the session.
-    settings: HashMap<String, String>,
-    layer: Arc<AuthLayer>,
 }
 
 impl OidcUser {
@@ -37,14 +61,12 @@ impl OidcUser {
         settings(user)?;
         Some(Self {
             context: context.clone(),
-            session: Mutex::default(),
         })
     }
 
-    /// Returns the layer that adds the token to each request, and renews it.
-    ///
-    /// Some providers accept a refresh token only once, so the present session
-    /// continues until the kubeconfig contains other tokens.
+    /// Returns the layer that adds the token to each request, and renews it. All
+    /// connections of the user share it until the kubeconfig contains another refresh
+    /// token.
     pub async fn layer(&self, server: &str) -> Result<Arc<AuthLayer>, Error> {
         let mut config = self.context.read_config().await?;
         let changed = || Error::Context {
@@ -52,25 +74,27 @@ impl OidcUser {
             message: "the user has another kind of authentication. Select the context again"
                 .to_owned(),
         };
-        let settings = settings(&config.auth_info).ok_or_else(changed)?;
-        let mut session = self.session.lock().await;
-        if let Some(session) = &*session
-            && session.settings == settings
-        {
-            return Ok(session.layer.clone());
+        let key = Key::of(settings(&config.auth_info).ok_or_else(changed)?);
+        let mut create = || {
+            let layer = create_layer(&mut config, server)?.ok_or_else(changed)?;
+            Ok(Arc::new(layer))
+        };
+        let Some(key) = key else {
+            return create();
+        };
+        let mut sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(layer) = sessions.get(&key) {
+            return Ok(layer.clone());
         }
-        let layer = Arc::new(create_layer(&mut config, server)?.ok_or_else(changed)?);
-        *session = Some(Session {
-            settings,
-            layer: layer.clone(),
-        });
+        let layer = create()?;
+        sessions.insert(key, layer.clone());
         Ok(layer)
     }
 }
 
-fn settings(user: &AuthInfo) -> Option<HashMap<String, String>> {
+fn settings(user: &AuthInfo) -> Option<&HashMap<String, String>> {
     let provider = user.auth_provider.as_ref()?;
-    (provider.name == PROVIDER).then(|| provider.config.clone())
+    (provider.name == PROVIDER).then_some(&provider.config)
 }
 
 fn create_layer(config: &mut Config, server: &str) -> Result<Option<AuthLayer>, Error> {
@@ -140,7 +164,7 @@ mod tests {
         env, fs,
         io::{BufReader, Write as _},
         net::TcpListener,
-        path::Path,
+        path::{Path, PathBuf},
         process::Command,
         sync::{Arc, Mutex},
         thread,
@@ -161,9 +185,9 @@ mod tests {
         testing::{FakeServer, Request, environment, log_messages, write_context},
     };
 
-    /// The folder with the certificates. The test sets the variable in its own copy.
+    /// The folder with the certificates. A test sets the variable in its own copy.
     const FOLDER: &str = "WHEELHOUSE_TEST_OIDC";
-    const TEST: &str = "oidc::tests::an_expired_token_gets_a_successor";
+    const FOREVER: i64 = i32::MAX as i64;
     /// The settings of `openssl` for a certificate authority and for a server.
     const CERTIFICATES: &str = "[req]\ndistinguished_name=name\n[name]\n\
         [authority]\nbasicConstraints=critical,CA:TRUE\n\
@@ -235,7 +259,7 @@ mod tests {
                             count += 1;
                             let refresh_token = format!("refresh-{}", count + 1);
                             // The first successor expires at once.
-                            let expiry = if count == 1 { 1 } else { i64::from(i32::MAX) };
+                            let expiry = if count == 1 { 1 } else { FOREVER };
                             let id_token = token(&count.to_string(), expiry);
                             (
                                 200,
@@ -259,67 +283,104 @@ mod tests {
         (address, bodies)
     }
 
-    /// The test runs in a copy of the process with `SSL_CERT_FILE`. The kube crate then
-    /// trusts the invented authority, and reads nothing from the keychain of the user.
+    /// Runs a test in a copy of the process with `SSL_CERT_FILE`. The app then trusts the
+    /// invented authority, and reads nothing from the keychain of the user. Returns the
+    /// folder with the certificates only in the copy.
+    fn certificates(test: &str) -> Option<PathBuf> {
+        if let Some(folder) = env::var_os(FOLDER) {
+            return Some(folder.into());
+        }
+        let folder = tempfile::tempdir().unwrap();
+        create_certificates(folder.path());
+        let output = Command::new(env::current_exe().unwrap())
+            .args([&format!("oidc::tests::{test}"), "--exact", "--nocapture"])
+            .env(FOLDER, folder.path())
+            .env("SSL_CERT_FILE", folder.path().join("authority.pem"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        None
+    }
+
+    /// Returns a user in a kubeconfig whose token expired.
+    fn user(issuer: &str, refresh: &str) -> Value {
+        json!({"auth-provider": {"name": "oidc", "config": {
+            "client-id": "wheelhouse",
+            "id-token": token("old", 1),
+            "idp-issuer-url": format!("{issuer}/"),
+            "refresh-token": refresh,
+        }}})
+    }
+
+    fn start_server() -> FakeServer {
+        FakeServer::start(|_, answer| answer.json(200, &json!({"items": []})))
+    }
+
+    /// Sends a request, and returns the token that the API server received.
+    fn read(cluster: &Cluster, server: &FakeServer) -> Result<String, Error> {
+        let call = Call::get("/api/v1/pods");
+        let work = cluster.engine.connection.value(&call);
+        cluster.run::<Value>(&Control::default(), work).map(|_| {
+            let request = server.requests().pop().unwrap();
+            let value = request.headers["authorization"].clone();
+            value.strip_prefix("Bearer ").unwrap().to_owned()
+        })
+    }
+
+    #[test]
+    fn all_connections_share_the_tokens_of_a_user() {
+        let Some(folder) = certificates("all_connections_share_the_tokens_of_a_user") else {
+            return;
+        };
+        let (issuer, bodies) = start_provider(&folder);
+        let (server, other) = (start_server(), start_server());
+        let user = user(&issuer, "refresh-1");
+        let cluster = server.connect_as(&user);
+        assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
+
+        // Another context has the same user, and the first one stays open.
+        let another = other.connect_as(&user);
+        assert_eq!(read(&another, &other), Ok(token("2", FOREVER)));
+        // The user closes both tabs, and opens the first one again.
+        drop((cluster, another));
+        let cluster = server.connect_as(&user);
+        assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
+        assert_eq!(bodies.lock().unwrap().len(), 2);
+    }
+
     #[test]
     fn an_expired_token_gets_a_successor() {
-        let Some(folder) = env::var_os(FOLDER) else {
-            let folder = tempfile::tempdir().unwrap();
-            create_certificates(folder.path());
-            let output = Command::new(env::current_exe().unwrap())
-                .args([TEST, "--exact", "--nocapture"])
-                .env(FOLDER, folder.path())
-                .env("SSL_CERT_FILE", folder.path().join("authority.pem"))
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        let Some(folder) = certificates("an_expired_token_gets_a_successor") else {
             return;
         };
         log_messages();
-        let (issuer, bodies) = start_provider(Path::new(&folder));
-        let server = FakeServer::start(|_, answer| answer.json(200, &json!({"items": []})));
-        let user = |refresh: &str| {
-            json!({"auth-provider": {"name": "oidc", "config": {
-                "client-id": "wheelhouse",
-                "id-token": token("old", 1),
-                "idp-issuer-url": format!("{issuer}/"),
-                "refresh-token": refresh,
-            }}})
-        };
-        let read = |cluster: &Cluster| {
-            let call = Call::get("/api/v1/pods");
-            cluster
-                .run::<Value>(&Control::default(), cluster.engine.connection.value(&call))
-                .map(|_| {
-                    let request = server.requests().pop().unwrap();
-                    let value = request.headers["authorization"].clone();
-                    value.strip_prefix("Bearer ").unwrap().to_owned()
-                })
-        };
-        let forever = i64::from(i32::MAX);
+        let (issuer, bodies) = start_provider(&folder);
+        let server = start_server();
+        let user = |refresh: &str| user(&issuer, refresh);
+        let read = |cluster: &Cluster| read(cluster, &server);
 
         // The connection reads the version with the first successor.
         let cluster = server.connect_as(&user("refresh-1"));
         let kubeconfig = server.folder.path().join("kubeconfig.json");
         let before = fs::read_to_string(&kubeconfig).unwrap();
-        assert_eq!(read(&cluster), Ok(token("2", forever)));
-        assert_eq!(read(&cluster), Ok(token("2", forever)));
+        assert_eq!(read(&cluster), Ok(token("2", FOREVER)));
+        assert_eq!(read(&cluster), Ok(token("2", FOREVER)));
         assert_eq!(bodies.lock().unwrap().len(), 2);
         // Another sign-in keeps the token, because the first refresh token is used.
         cluster.reconnect();
-        assert_eq!(read(&cluster), Ok(token("2", forever)));
+        assert_eq!(read(&cluster), Ok(token("2", FOREVER)));
         assert_eq!(bodies.lock().unwrap().len(), 2);
         assert_eq!(fs::read_to_string(&kubeconfig).unwrap(), before);
 
         // The kubeconfig contains the tokens of a new sign-in.
         let context = write_context(server.folder.path(), &server.address, &user("refresh-3"));
         cluster.reconnect();
-        assert_eq!(read(&cluster), Ok(token("3", forever)));
+        assert_eq!(read(&cluster), Ok(token("3", FOREVER)));
 
         // A used token fails, so the app does not send the change. The next request does
         // not ask the provider again.
-        write_context(server.folder.path(), &server.address, &user("refresh-1"));
+        write_context(server.folder.path(), &server.address, &user("refresh-2"));
         cluster.reconnect();
         let change = Call::post("/api/v1/pods", &json!({}));
         let change = cluster.engine.connection.value(&change);
