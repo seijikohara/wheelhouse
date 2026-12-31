@@ -460,7 +460,7 @@ To replace the value anyway, turn on **Take over the fields that other programs 
 The dialog lists the pods that the drain stops, and the pods that the cluster does not evict now.
 The list of the pods appears first, and the answers of the cluster follow. You can start the drain before the answers.
 The cluster checks each pod alone. A disruption budget can thus allow each pod, but not all pods at the same time.
-A drain respects the disruption budgets. The dialog shows which budget makes it wait.
+A drain respects the disruption budgets. For each pod that waits, the dialog shows the answer of the cluster, such as the name of the disruption budget.
 You must allow two effects separately:
 
 - Pods lose their temporary files.

@@ -517,7 +517,7 @@ fn a_drain_respects_the_disruption_budgets() {
         let blocked = progress
             .remaining
             .iter()
-            .filter_map(|pod| pod.blocked_by.as_ref());
+            .filter_map(|pod| pod.wait_reason.as_ref());
         let blocked: Vec<_> = blocked.collect();
         if blocked.len() == 2 && !is_released {
             assert!(blocked[0].contains("guard"), "{blocked:?}");

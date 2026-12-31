@@ -37,7 +37,7 @@ use crate::{
 
 /// The number of pods or fields with their names.
 pub(super) const NAMES: usize = 6;
-/// The height of a pod in a list in pixels.
+/// The height of a line in a list of pods in pixels.
 const POD: f32 = 20.;
 /// The largest height of a list of pods in pixels. A longer list scrolls.
 const PODS: f32 = 160.;
@@ -76,7 +76,7 @@ pub(super) fn explain(error: &Error) -> String {
         let (reason, state) = explain_stop(node, remaining.len(), error);
         return match pods.as_slice() {
             [] => format!("{reason} {state}"),
-            pods => format!("{reason} {state}: {}", pods.join(", ")),
+            pods => format!("{reason} {state}: {}", pods.join("; ")),
         };
     }
     let text = plain(error);
@@ -106,8 +106,8 @@ fn explain_stop(node: &str, remaining: usize, error: &Error) -> (String, String)
 /// Describes a pod that a drain did not stop.
 fn remaining_text(pod: &RemainingPod) -> String {
     let name = pod_text(&pod.pod);
-    match &pod.blocked_by {
-        Some(budget) => format!("{name} waits for the disruption budget {budget}"),
+    match &pod.wait_reason {
+        Some(reason) => format!("{name} waits: {reason}"),
         None => name,
     }
 }
@@ -120,7 +120,8 @@ pub(super) fn pod_text(pod: &ObjectRef) -> String {
     }
 }
 
-/// Lists pods. A long list scrolls.
+/// Lists pods. A long list scrolls, and a long line continues below, because its end can
+/// name the reason why a pod waits.
 fn pod_list(
     id: &'static str,
     title: &str,
@@ -130,9 +131,8 @@ fn pod_list(
     let label = format!("{title}: {}", pods.join(", "));
     let rows = pods.iter().map(|pod| {
         div()
-            .h(px(POD))
+            .line_height(px(POD))
             .flex_none()
-            .truncate()
             .child(SharedString::from(pod.clone()))
     });
     let rows = v_flex().text_size(BODY).children(rows);
@@ -141,7 +141,9 @@ fn pod_list(
         .test_support()
         .role(Role::Group)
         .aria_label(label)
-        .h(px((pods.len() as f32 * POD).min(PODS)))
+        .flex()
+        .flex_col()
+        .max_h(px(PODS))
         .child(scroll_area("pods", scroll, |area| area.child(rows)))
 }
 
@@ -376,15 +378,22 @@ impl ReviewDialog {
         let left = progress.remaining.len();
         let done = progress.total.saturating_sub(left);
         let rows = progress.remaining.iter().take(NAMES).map(|pod| {
-            let state = match &pod.blocked_by {
-                Some(budget) => format!("waits for the disruption budget {budget}"),
+            let state = match &pod.wait_reason {
+                Some(reason) => format!("waits: {reason}"),
                 None => "ends".to_owned(),
             };
             h_flex()
+                .items_start()
                 .gap_2()
                 .text_size(BODY)
-                .child(div().min_w_0().truncate().child(pod.pod.name().to_owned()))
-                .child(caption(state, cx))
+                .child(
+                    div()
+                        .max_w_1_2()
+                        .flex_none()
+                        .truncate()
+                        .child(pod.pod.name().to_owned()),
+                )
+                .child(div().flex_1().min_w_0().child(caption(state, cx)))
         });
         v_flex()
             .gap_2()

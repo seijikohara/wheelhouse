@@ -40,6 +40,10 @@ const WINDOW: Size<Pixels> = size(px(1_440.), px(900.));
 /// The home folder of the user of the invented clusters. It does not exist on this Mac.
 const HOME: &str = "/Users/mina";
 
+/// The answer of an API server to an eviction that a disruption budget forbids.
+const BLOCKED: &str = "Cannot evict pod as it would violate the pod's disruption budget. The \
+                       disruption budget web needs 2 healthy pods and has 2 currently";
+
 /// The time between two measurements of the use of a new installation.
 const METRICS_INTERVAL: Duration = Duration::from_secs(30);
 /// The measurements for a graph of 20 minutes.
@@ -255,7 +259,7 @@ const OTHER: &[(&str, Act)] = &[
         let plan = staging.pods_to_drain("node-a", &Control::default())?;
         let remaining = plan.pods.into_iter().take(3).map(|pod| RemainingPod {
             pod: pod.pod,
-            blocked_by: Some("web".to_owned()),
+            wait_reason: Some(BLOCKED.to_owned()),
         });
         let error = Error::DrainStopped {
             node: "node-a".to_owned(),

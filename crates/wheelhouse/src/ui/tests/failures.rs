@@ -476,6 +476,10 @@ fn a_comparison_needs_a_new_selection_for_another_server(cx: &mut TestAppContext
     assert!(app.comparison().is_some());
 }
 
+/// The answer of an API server to an eviction that a disruption budget forbids.
+const BLOCKED: &str = "Cannot evict pod as it would violate the pod's disruption budget. The \
+                       disruption budget web needs 2 healthy pods and has 2 currently";
+
 impl TestApp<'_> {
     /// Returns the names of the running pods on a node.
     fn pods_on(&self, node: &str) -> Vec<String> {
@@ -489,7 +493,7 @@ impl TestApp<'_> {
         let names: Vec<String> = self.pods_on("node-a").into_iter().take(count).collect();
         let remaining = names.iter().map(|name| RemainingPod {
             pod: self.object("Pod", name),
-            blocked_by: Some("web-budget".to_owned()),
+            wait_reason: Some(BLOCKED.to_owned()),
         });
         let error = Error::DrainStopped {
             node: "node-a".to_owned(),
@@ -611,7 +615,8 @@ fn a_stopped_drain_tells_the_state_of_the_node(cx: &mut TestAppContext) {
     );
     assert!(reason.contains("2 pods still run"), "{reason}");
     assert!(names.iter().all(|name| reason.contains(name)), "{reason}");
-    assert!(reason.contains("web-budget"), "{reason}");
+    let waiting = format!("{} in shop waits: {BLOCKED}", names[0]);
+    assert!(reason.contains(&waiting), "{reason}");
     app.click("copy-uncordon");
     let copied = app.cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.unwrap(), "kubectl --context=staging uncordon node-a");

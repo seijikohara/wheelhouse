@@ -88,9 +88,9 @@ pub struct DrainProgress {
 pub struct RemainingPod {
     /// The pod.
     pub pod: ObjectRef,
-    /// The disruption budget that forbids the eviction at the moment. `None` means
-    /// that the pod ends.
-    pub blocked_by: Option<String>,
+    /// The answer of the API server that delays the eviction, such as the one about a disruption
+    /// budget. `None` means that the pod ends.
+    pub wait_reason: Option<String>,
 }
 
 /// Reads a node and the pods that a drain deletes.
@@ -373,7 +373,7 @@ impl Waiting {
     fn progress(&self) -> RemainingPod {
         RemainingPod {
             pod: self.pod.pod.clone(),
-            blocked_by: match &self.state {
+            wait_reason: match &self.state {
                 Eviction::Blocked { reason, .. } => Some(reason.clone()),
                 _ => None,
             },
@@ -473,10 +473,10 @@ mod tests {
         })
     }
 
-    fn remaining(blocked_by: Option<&str>) -> Vec<RemainingPod> {
+    fn remaining(wait_reason: Option<&str>) -> Vec<RemainingPod> {
         vec![RemainingPod {
             pod: ObjectRef::new(ResourceType::pods(), Some("shop"), "web"),
-            blocked_by: blocked_by.map(str::to_owned),
+            wait_reason: wait_reason.map(str::to_owned),
         }]
     }
 
@@ -570,10 +570,10 @@ mod tests {
 
     #[test]
     fn a_stopped_drain_names_the_state_of_the_node() {
-        let stopped = |blocked_by, error| {
+        let stopped = |wait_reason, error| {
             Err(Error::DrainStopped {
                 node: "node-a".to_owned(),
-                remaining: remaining(blocked_by),
+                remaining: remaining(wait_reason),
                 error: Box::new(error),
             })
         };
