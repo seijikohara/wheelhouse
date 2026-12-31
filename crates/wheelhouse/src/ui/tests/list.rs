@@ -643,12 +643,18 @@ fn an_update_keeps_the_texts_of_the_other_rows(cx: &mut TestAppContext) {
     let list = app.list();
     let ids = |app: &TestApp<'_>| list.read_with(app.cx, |list, _| list.shown_ids());
     let is_same = |first: &str, second: &str| std::ptr::eq(first.as_ptr(), second.as_ptr());
+    // A short text has no shared memory, so the names need more than 23 bytes.
+    let (first, last) = (
+        "a-config-map-with-a-long-name",
+        "g-config-map-with-a-long-name",
+    );
+    app.add_config_map(first);
+    app.add_config_map(last);
     let before = ids(&app);
-    assert_eq!(before, ["shop/b", "shop/d", "shop/f"]);
     app.remove_config_map("b");
     app.add_config_map("e");
     let after = ids(&app);
-    assert_eq!(after, ["shop/d", "shop/e", "shop/f"]);
-    assert!(is_same(&after[0], &before[1]));
-    assert!(is_same(&after[2], &before[2]));
+    assert_eq!(app.shown_names(), [first, "d", "e", "f", last]);
+    assert!(is_same(&after[0], &before[0]));
+    assert!(is_same(&after[4], &before[4]));
 }
