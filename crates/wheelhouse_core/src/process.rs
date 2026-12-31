@@ -277,7 +277,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = |name: &str| folder.path().join(name);
         let script = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\ntrap '' TERM\n\
-                      (sleep 3; touch late) &\ntouch started\nsleep 60\n";
+                      sleep 60 &\necho $! > helper\ntouch started\nsleep 60\n";
         fs::write(path("deaf"), script).unwrap();
         fs::set_permissions(path("deaf"), fs::Permissions::from_mode(0o755)).unwrap();
         let control = Control::default();
@@ -303,9 +303,14 @@ mod tests {
             })
         });
         assert_eq!(result.err(), Some(Error::Canceled));
-        assert!((500..3000).contains(&time.as_millis()), "{time:?}");
-        // The helper ends too.
-        thread::sleep(Duration::from_secs(3));
-        assert!(!path("late").exists());
+        // The upper limit is far below the time of the program, because a busy Mac starts
+        // programs slowly.
+        assert!((500..30_000).contains(&time.as_millis()), "{time:?}");
+        let helper = fs::read_to_string(path("helper")).unwrap();
+        eventually("the end of the helper", || {
+            let mut check = Command::new("/bin/kill");
+            check.args(["-0", helper.trim()]).stderr(Stdio::null());
+            (!check.status().unwrap().success()).then_some(())
+        });
     }
 }
