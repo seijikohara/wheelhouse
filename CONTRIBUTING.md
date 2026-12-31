@@ -46,7 +46,7 @@ These modules contain the most important decisions:
 | `wheelhouse_core/src/protection.rs` | Refuses each request that changes a protected cluster |
 | `wheelhouse_core/src/connection.rs` | Sends all requests, renews the credentials, and contains the time limits |
 | `wheelhouse_core/src/credentials.rs` | Runs the authentication program of the kubeconfig |
-| `wheelhouse_core/src/oidc.rs` | Renews the tokens of the provider `oidc` in memory |
+| `wheelhouse_core/src/oidc.rs` | Renews the tokens of the provider `oidc` in memory, and shares them between all connections. `oidc/provider.rs` sends the requests to the identity provider. |
 | `wheelhouse_core/src/shell_environment.rs` | Reads `PATH` and `KUBECONFIG` from the login shell |
 | `wheelhouse_core/src/watch.rs` | Lists the objects of a type, and follows their changes |
 | `wheelhouse_core/src/changes.rs` | Previews and performs the changes |

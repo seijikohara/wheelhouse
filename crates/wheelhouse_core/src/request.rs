@@ -11,7 +11,7 @@ use crate::{Error, check::with_dry_run, protection::is_change};
 pub(crate) const FIELD_MANAGER: &str = "wheelhouse";
 const JSON: &str = "application/json";
 /// Characters that need no encoding in a path or in a parameter.
-const RESERVED: &AsciiSet = &NON_ALPHANUMERIC
+pub(crate) const RESERVED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
     .remove(b'.')

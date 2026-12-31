@@ -6,12 +6,14 @@ use http::StatusCode;
 use kube::{client::AuthError, core::Status};
 use serde_json::Value;
 
-use crate::{RemainingPod, oidc};
+use crate::RemainingPod;
 
 /// The longest part of an unknown response that an error contains, in characters.
 const LONGEST_EXCERPT: usize = 300;
 /// The cause of the Kubernetes API for a field that belongs to another manager.
 const CAUSE_FIELD_MANAGER: &str = "FieldManagerConflict";
+/// Replaces a secret in the message of a program.
+const HIDDEN_SECRET: &str = "<hidden>";
 
 /// Explains why a function of this crate failed. The text describes the problem
 /// first and the solution second.
@@ -192,6 +194,11 @@ impl ProgramMessage {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Hides a secret in the text.
+    pub(crate) fn without(self, secret: &str) -> Self {
+        Self(self.0.replace(secret, HIDDEN_SECRET))
+    }
 }
 
 impl fmt::Display for ProgramMessage {
@@ -358,17 +365,11 @@ impl Error {
 
     fn from_auth(error: AuthError) -> Self {
         Self::NotPossible(match error {
-            AuthError::Oidc(error) => return oidc::explain(&error),
             AuthError::ReadTokenFile(error, path) => {
                 format!("The token file {} cannot be read: {error}", path.display())
             }
             _ => "The credentials in the kubeconfig are not valid".to_owned(),
         })
-    }
-
-    /// Returns whether the app got no credentials for a request.
-    pub(crate) fn is_failed_sign_in(error: &kube::Error) -> bool {
-        matches!(error, kube::Error::Service(error) if error.is::<AuthError>())
     }
 }
 

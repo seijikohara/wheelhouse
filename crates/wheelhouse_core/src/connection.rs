@@ -15,12 +15,13 @@ use hyper_util::{
     },
     rt::{TokioExecutor, TokioTimer},
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
     Api,
-    client::{Body, ConfigExt as _, middleware::AuthLayer},
+    client::{Body, ConfigExt as _},
 };
+use rustls::crypto::CryptoProvider;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::{
@@ -33,9 +34,9 @@ use tower_http::decompression::DecompressionLayer;
 use crate::{
     Context, Error, ShellEnvironment,
     control::record_change,
-    credentials::{CredentialProgram, is_expiring},
+    credentials::{CredentialProgram, EXPIRY_MARGIN, is_expiring},
     object::Object,
-    oidc::{self, OidcUser},
+    oidc::{self, IdToken, OidcUser},
     protection::Protection,
     request::Call,
     resource::ObjectRef,
@@ -129,7 +130,7 @@ impl Connection {
             )));
         }
         Ok(Self {
-            oidc: OidcUser::of(context, &config.auth_info),
+            oidc: OidcUser::take(context, &mut config.auth_info),
             config,
             program,
             protection: Protection::new(&context.name, is_protected),
@@ -191,21 +192,31 @@ impl Connection {
     async fn sign_in(&self, id: u64) -> Result<Ready, Error> {
         let mut config = self.config.clone();
         let mut expires_at = None;
-        let mut token = None;
         if let Some(program) = &self.program {
             let credentials = program.sign_in().await?;
             expires_at = credentials.expires_at;
             credentials.add_to(&mut config.auth_info);
         }
         if let Some(user) = &self.oidc {
-            token = Some(user.layer(&self.server()).await?);
+            let token = user.token(EXPIRY_MARGIN).await?;
+            expires_at = Some(token.expires_at);
+            config.auth_info.token = Some(token.text.into());
         }
         Ok(Ready {
-            client: build_client(&config, token.as_deref(), &self.protection)
+            client: build_client(&config, &self.protection)
                 .map_err(|error| Error::from_kube(error, &self.server()))?,
             id,
             expires_at,
         })
+    }
+
+    /// Returns a token that lasts at least for a time, for a program that cannot renew it.
+    /// `None` means that the program finds its credentials in the kubeconfig.
+    pub async fn lasting_token(&self, time: SignedDuration) -> Result<Option<IdToken>, Error> {
+        match &self.oidc {
+            Some(user) => user.token(time).await.map(Some),
+            None => Ok(None),
+        }
     }
 
     /// Lets the next request sign in again.
@@ -216,24 +227,6 @@ impl Connection {
         {
             ready.expires_at = Some(Timestamp::MIN);
         }
-    }
-
-    /// Explains an error of the client `id`. If the renewal of the token failed, the
-    /// next request waits before another attempt.
-    async fn explain(&self, id: u64, error: kube::Error) -> Error {
-        let is_failed_sign_in = Error::is_failed_sign_in(&error);
-        let error = Error::from_kube(error, &self.server());
-        if is_failed_sign_in {
-            let mut state = self.state.lock().await;
-            if let Some(ready) = &mut state.ready
-                && ready.id == id
-                && !is_expiring(ready.expires_at)
-            {
-                ready.expires_at = Some(Timestamp::MIN);
-                state.fail(error.clone());
-            }
-        }
-        error
     }
 
     /// Sends a request, and returns an answer with a successful status.
@@ -250,7 +243,7 @@ impl Connection {
                 Ok(Ok(response)) => response,
                 Ok(Err(error)) => {
                     let has_arrived = Error::has_arrived(&error);
-                    let error = self.explain(ready.id, error).await;
+                    let error = Error::from_kube(error, &self.server());
                     return Err(match has_arrived {
                         true => call.doubt(error),
                         false => error,
@@ -350,11 +343,8 @@ impl Connection {
             let pods = Api::namespaced(ready.client, namespace);
             let result = timeout(ANSWER_TIMEOUT, open(pods))
                 .await
-                .map_err(|_| self.no_answer())?;
-            let result = match result {
-                Ok(connection) => Ok(connection),
-                Err(error) => Err(self.explain(ready.id, error).await),
-            };
+                .map_err(|_| self.no_answer())?
+                .map_err(|error| Error::from_kube(error, &self.server()));
             if let Err(Error::Unauthorized) = result {
                 self.reject(ready.id).await;
                 if std::mem::take(&mut can_sign_in) {
@@ -397,13 +387,8 @@ fn requested_pause(response: &Response<Body>) -> Option<Duration> {
 }
 
 /// Builds a client. The kube crate can build one, too, but without the checks of
-/// silent connections and without the protection. The layer `token` replaces the
-/// authentication in the settings.
-fn build_client(
-    config: &kube::Config,
-    token: Option<&AuthLayer>,
-    protection: &Protection,
-) -> kube::Result<kube::Client> {
+/// silent connections and without the protection.
+fn build_client(config: &kube::Config, protection: &Protection) -> kube::Result<kube::Client> {
     set_cryptography();
     let mut connector = HttpConnector::new();
     connector.enforce_http(false);
@@ -414,7 +399,7 @@ fn build_client(
     connector.set_keepalive_retries(Some(KEEPALIVE_RETRIES));
 
     let Some(proxy) = &config.proxy_url else {
-        return finish_client(connector, config, token, protection);
+        return finish_client(connector, config, protection);
     };
     match proxy.scheme_str() {
         Some("http") => {
@@ -422,28 +407,28 @@ fn build_client(
             if let Some(credentials) = proxy_credentials(proxy) {
                 tunnel = tunnel.with_auth(credentials);
             }
-            finish_client(tunnel, config, token, protection)
+            finish_client(tunnel, config, protection)
         }
-        Some("socks5" | "socks5h") => finish_client(
-            SocksV5::new(proxy.clone(), connector),
-            config,
-            token,
-            protection,
-        ),
+        Some("socks5" | "socks5h") => {
+            finish_client(SocksV5::new(proxy.clone(), connector), config, protection)
+        }
         _ => Err(kube::Error::ProxyProtocolUnsupported {
             proxy_url: Box::new(proxy.clone()),
         }),
     }
 }
 
+#[expect(deprecated, reason = "the other implementation needs a C library")]
+pub(crate) fn cryptography() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// Selects the cryptography of all TLS connections. If the app contains a second
 /// implementation, rustls cannot choose one, and ends the process.
 fn set_cryptography() {
-    if rustls::crypto::CryptoProvider::get_default().is_none() {
-        #[expect(deprecated, reason = "the other implementation needs a C library")]
-        let provider = rustls::crypto::ring::default_provider();
+    if CryptoProvider::get_default().is_none() {
         // An error means that another thread was faster.
-        let _ = provider.install_default();
+        let _ = cryptography().install_default();
     }
 }
 
@@ -460,7 +445,6 @@ fn proxy_credentials(proxy: &http::Uri) -> Option<HeaderValue> {
 fn finish_client<C>(
     connector: C,
     config: &kube::Config,
-    token: Option<&AuthLayer>,
     protection: &Protection,
 ) -> kube::Result<kube::Client>
 where
@@ -472,15 +456,11 @@ where
         .pool_idle_timeout(IDLE_TIMEOUT)
         .build::<_, Body>(connector);
     let protection = protection.clone();
-    let own = match token {
-        Some(_) => None,
-        None => config.auth_layer()?,
-    };
     let service = ServiceBuilder::new()
         .filter(move |request| protection.check(request))
         .layer(config.base_uri_layer())
         .layer(DecompressionLayer::new())
-        .option_layer(token.or(own.as_ref()))
+        .option_layer(config.auth_layer()?)
         .layer(config.extra_headers_layer()?)
         .map_err(BoxError::from)
         .service(client);

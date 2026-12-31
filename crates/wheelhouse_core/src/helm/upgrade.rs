@@ -190,7 +190,8 @@ pub(crate) async fn preview(
     let before = content(connection, &newest).await?;
     let version = upgrade.version.as_deref();
     let call = call(upgrade, version, &["--dry-run=server", "--output=json"])?;
-    let output = call.run(environment, context).await?;
+    let program = call.prepare(connection, context).await?;
+    let output = program.run(environment).await?;
     let unknown = || {
         Error::NotPossible(
             "The program helm returned an unknown answer. Update it with `brew upgrade helm`"
@@ -230,8 +231,9 @@ pub(crate) async fn upgrade(
     // A repository can have a newer version now.
     let version = Some(&*reviewed.after.release.chart_version);
     let call = call(&reviewed.upgrade, version, &[])?;
+    let program = call.prepare(connection, context).await?;
     record_change();
-    call.run(environment, context).await.map(|_| ())
+    program.run(environment).await.map(|_| ())
 }
 
 fn changed(release: &Release) -> Error {

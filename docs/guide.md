@@ -502,6 +502,7 @@ Wheelhouse does not change such a release, or a release with such a revision. Th
 
 These changes need the program `helm` in the `PATH` of your login shell. To install it, run `brew install helm`.
 Wheelhouse selects the storage of the release for `helm` with the variable `HELM_DRIVER`.
+For a user with the authentication provider `oidc`, Wheelhouse gives a valid token to `helm` with the variable `HELM_KUBETOKEN`. The token stays valid for at least 5 minutes, unless the identity provider sets a shorter time.
 
 | Command | Result |
 | --- | --- |

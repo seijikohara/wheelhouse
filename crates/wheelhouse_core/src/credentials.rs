@@ -13,7 +13,7 @@ use crate::{Error, ShellEnvironment, error::ProgramMessage, process};
 /// The time for a sign-in. Some programs open a browser and wait for the user.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 /// The crate renews credentials that expire within this time.
-const EXPIRY_MARGIN: SignedDuration = SignedDuration::from_secs(60);
+pub(crate) const EXPIRY_MARGIN: SignedDuration = SignedDuration::from_secs(60);
 /// The variable that tells a program about the cluster and the terminal.
 const EXEC_INFO: &str = "KUBERNETES_EXEC_INFO";
 const DEFAULT_VERSION: &str = "client.authentication.k8s.io/v1";

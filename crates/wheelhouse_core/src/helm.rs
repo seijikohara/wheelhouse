@@ -2,12 +2,12 @@
 
 mod upgrade;
 
-use std::{collections::HashMap, fmt, io::Read as _};
+use std::{collections::HashMap, ffi::OsString, fmt, io::Read as _};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::read::GzDecoder;
 use futures_util::{StreamExt as _, TryStreamExt as _, future::try_join, stream};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
 use crate::{
@@ -45,6 +45,12 @@ const HINT: &str = "Install it with `brew install helm`";
 
 /// The variable that tells Helm where the releases are.
 const DRIVER_VARIABLE: &str = "HELM_DRIVER";
+/// The variable with a token for the API server. macOS shows the arguments of a program to
+/// all users, but not its variables.
+const TOKEN_VARIABLE: &str = "HELM_KUBETOKEN";
+/// The shortest life of the token at the start of `helm`, which cannot renew it. A change of
+/// a release can take some minutes.
+const TOKEN_LIFE: SignedDuration = SignedDuration::from_mins(5);
 
 /// The type of the objects in which Helm stores a release.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -422,7 +428,6 @@ impl Command<'_> {
             Self::Uninstall(release) => ("uninstall", release, None),
         };
         check(connection, release).await?;
-        record_change();
         let call = Call {
             verb,
             release,
@@ -430,7 +435,9 @@ impl Command<'_> {
             operands: revision.into_iter().collect(),
             input: None,
         };
-        call.run(environment, context).await.map(|_| ())
+        let program = call.prepare(connection, context).await?;
+        record_change();
+        program.run(environment).await.map(|_| ())
     }
 }
 
@@ -445,13 +452,14 @@ struct Call<'a> {
     input: Option<&'a str>,
 }
 
-impl Call<'_> {
-    /// Runs the program, and returns its output. The output can contain secrets.
-    async fn run(
+impl<'a> Call<'a> {
+    /// Returns the program with its arguments and its variables. The function sends no
+    /// change.
+    async fn prepare(
         self,
-        environment: &ShellEnvironment,
+        connection: &Connection,
         context: &Context,
-    ) -> Result<Vec<u8>, Error> {
+    ) -> Result<Program<'a>, Error> {
         let release = self.release;
         let mut arguments = vec![
             self.verb.to_owned(),
@@ -462,32 +470,63 @@ impl Call<'_> {
         // A name after the two hyphens is never an option.
         arguments.extend(["--".to_owned(), release.name.clone()]);
         arguments.extend(self.operands);
-        let variables = [
+        let mut variables = vec![
             ("KUBECONFIG", context.source.variable()?),
             // The login shell of the user can select another driver.
             (DRIVER_VARIABLE, release.store.driver().into()),
         ];
+        // The app can have used the refresh token in the kubeconfig. With a token, `helm`
+        // does not send the refresh token again.
+        let token = connection.lasting_token(TOKEN_LIFE).await?;
+        let token = token.map(|token| token.text);
+        variables.extend(token.clone().map(|token| (TOKEN_VARIABLE, token.into())));
+        Ok(Program {
+            arguments,
+            variables,
+            input: self.input,
+            token,
+        })
+    }
+}
+
+/// The program `helm` before its start. The type has no debug output, because the variables
+/// and the input can contain secrets.
+struct Program<'a> {
+    arguments: Vec<String>,
+    variables: Vec<(&'static str, OsString)>,
+    input: Option<&'a str>,
+    /// The token in the variables.
+    token: Option<String>,
+}
+
+impl Program<'_> {
+    /// Runs the program, and returns its output. The output can contain secrets.
+    async fn run(self, environment: &ShellEnvironment) -> Result<Vec<u8>, Error> {
         let run = process::run_with_input(
             environment,
             PROGRAM,
             HINT,
-            &arguments,
-            variables,
+            &self.arguments,
+            self.variables,
             self.input,
         );
         let finished = run.await?;
         if finished.status.success() {
             return Ok(finished.output);
         }
+        let message = match &self.token {
+            Some(token) => finished.message.without(token),
+            None => finished.message,
+        };
         Err(Error::Command {
-            command: format!("{PROGRAM} {}", arguments.join(" ")),
-            message: finished.message,
+            command: format!("{PROGRAM} {}", self.arguments.join(" ")),
+            message,
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Write as _;
 
     use flate2::{Compression, write::GzEncoder};
@@ -526,7 +565,7 @@ mod tests {
     }
 
     /// Creates a program with the name of Helm that runs a script.
-    pub(super) fn write_program(server: &FakeServer, script: &str) {
+    pub(crate) fn write_program(server: &FakeServer, script: &str) {
         let program = server.folder.path().join(PROGRAM);
         fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
@@ -644,7 +683,7 @@ mod tests {
 
     /// Starts a server with the same release in both stores. The user cannot read the
     /// types in `forbidden`.
-    pub(super) fn server(forbidden: &'static [&'static str]) -> FakeServer {
+    pub(crate) fn server(forbidden: &'static [&'static str]) -> FakeServer {
         FakeServer::start(move |request, answer| {
             let release = release("demo", "shop", 2).to_string();
             let (kind, object) = if request.path.contains("/configmaps") {

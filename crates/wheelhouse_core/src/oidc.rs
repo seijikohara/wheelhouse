@@ -1,31 +1,35 @@
 //! Renews the tokens of the authentication provider `oidc` in a kubeconfig.
 //!
-//! The kube crate requests the new token, and keeps it only in memory. The app never
-//! writes it to the kubeconfig.
+//! The app keeps the new tokens only in memory. It never writes them to the kubeconfig.
+
+mod provider;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, PoisonError},
 };
 
-use kube::{
-    Config,
-    client::{ConfigExt as _, middleware::AuthLayer, oidc_errors},
-    config::AuthInfo,
-};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use jiff::{SignedDuration, Timestamp};
+use kube::config::AuthInfo;
+use serde_json::Value;
+use tokio::sync::Mutex;
 
 use crate::{Context, Error, error::ProgramMessage};
+use provider::ClientPlace;
 
 /// The name of the provider in a kubeconfig.
 pub(crate) const PROVIDER: &str = "oidc";
 const ISSUER: &str = "idp-issuer-url";
 const CLIENT: &str = "client-id";
 const CLIENT_SECRET: &str = "client-secret";
+const ID_TOKEN: &str = "id-token";
 const REFRESH_TOKEN: &str = "refresh-token";
 
 /// The sessions of all users since the start of the app. Some providers accept a refresh
 /// token only once, so a second session with the same token would fail.
-static SESSIONS: LazyLock<Mutex<HashMap<Key, Arc<AuthLayer>>>> = LazyLock::new(Mutex::default);
+static SESSIONS: LazyLock<std::sync::Mutex<HashMap<Key, Arc<Session>>>> =
+    LazyLock::new(Default::default);
 
 /// Identifies a session. The refresh token is the one in the kubeconfig, so the next
 /// sign-in of the user starts another session. The type has no debug output, because it
@@ -37,15 +41,96 @@ struct Key {
     refresh_token: String,
 }
 
-impl Key {
+/// The present tokens of a user.
+struct Session {
+    state: Mutex<State>,
+}
+
+struct State {
+    /// `None` means that only the kubeconfig contains a token.
+    id_token: Option<IdToken>,
+    refresh_token: String,
+    /// `None` means that the provider accepted no request yet.
+    place: Option<ClientPlace>,
+}
+
+/// A token for the API server. The type has no debug output.
+#[derive(Clone)]
+pub(crate) struct IdToken {
+    pub text: String,
+    pub expires_at: Timestamp,
+}
+
+impl IdToken {
+    /// Returns `None` if the text is not a token with an end.
+    fn parse(text: &str) -> Option<Self> {
+        let claims = text.split('.').nth(1)?.trim_end_matches('=');
+        let claims = URL_SAFE_NO_PAD.decode(claims).ok()?;
+        let claims: Value = serde_json::from_slice(&claims).ok()?;
+        let end = &claims["exp"];
+        // Some providers write the time with a decimal point.
+        let end = end
+            .as_i64()
+            .or_else(|| end.as_f64().map(|end| end as i64))?;
+        Some(Self {
+            text: text.to_owned(),
+            expires_at: Timestamp::from_second(end).ok()?,
+        })
+    }
+
+    fn lasts(&self, time: SignedDuration) -> bool {
+        self.expires_at > Timestamp::now() + time
+    }
+}
+
+/// The settings of a user in the kubeconfig. The type has no debug output.
+struct Settings {
+    issuer: String,
+    client: String,
+    client_secret: String,
+    id_token: Option<String>,
+    refresh_token: Option<String>,
+}
+
+impl Settings {
+    /// Returns `None` if the user has another kind of authentication.
+    fn of(user: &AuthInfo) -> Option<Self> {
+        let provider = user.auth_provider.as_ref()?;
+        if provider.name != PROVIDER {
+            return None;
+        }
+        let value = |name: &str| {
+            let value = provider.config.get(name).cloned();
+            value.filter(|value| !value.is_empty())
+        };
+        // `kubectl` accepts a public client without a secret, and an address with a slash
+        // at the end.
+        let issuer = value(ISSUER).unwrap_or_default();
+        Some(Self {
+            issuer: issuer.trim_end_matches('/').to_owned(),
+            client: value(CLIENT).unwrap_or_default(),
+            client_secret: value(CLIENT_SECRET).unwrap_or_default(),
+            id_token: value(ID_TOKEN),
+            refresh_token: value(REFRESH_TOKEN),
+        })
+    }
+
+    /// Returns the token in the kubeconfig.
+    fn id_token(&self) -> Result<Option<IdToken>, Error> {
+        let parse = |text: &String| {
+            let token = IdToken::parse(text);
+            token.ok_or_else(|| sign_in_again(format!("The `{ID_TOKEN}` is not valid")))
+        };
+        self.id_token.as_ref().map(parse).transpose()
+    }
+
     /// Returns `None` if the kubeconfig contains no refresh token. Nothing else in it
     /// identifies the user.
-    fn of(settings: &HashMap<String, String>) -> Option<Self> {
-        let value = |name: &str| settings.get(name).cloned();
-        Some(Self {
-            issuer: value(ISSUER).unwrap_or_default(),
-            client: value(CLIENT).unwrap_or_default(),
-            refresh_token: value(REFRESH_TOKEN)?,
+    fn key(&self) -> Option<Key> {
+        Some(Key {
+            issuer: self.issuer.clone(),
+            client: self.client.clone(),
+            refresh_token: self.refresh_token.clone()?,
         })
     }
 }
@@ -56,99 +141,101 @@ pub(crate) struct OidcUser {
 }
 
 impl OidcUser {
-    /// Returns `None` if the user has another kind of authentication.
-    pub fn of(context: &Context, user: &AuthInfo) -> Option<Self> {
-        settings(user)?;
+    /// Takes the provider out of the connection settings.
+    pub fn take(context: &Context, user: &mut AuthInfo) -> Option<Self> {
+        Settings::of(user)?;
+        user.auth_provider = None;
         Some(Self {
             context: context.clone(),
         })
     }
 
-    /// Returns the layer that adds the token to each request, and renews it. All
-    /// connections of the user share it until the kubeconfig contains another refresh
-    /// token.
-    pub async fn layer(&self, server: &str) -> Result<Arc<AuthLayer>, Error> {
-        let mut config = self.context.read_config().await?;
-        let changed = || Error::Context {
+    /// Returns a token that lasts at least for a time, and renews it before if necessary.
+    /// The provider decides the life of a new token, so it can be shorter.
+    ///
+    /// All connections of the user share the tokens until the kubeconfig contains another
+    /// refresh token.
+    pub async fn token(&self, time: SignedDuration) -> Result<IdToken, Error> {
+        let config = self.context.read_config().await?;
+        let settings = Settings::of(&config.auth_info).ok_or_else(|| Error::Context {
             context: self.context.name.clone(),
             message: "the user has another kind of authentication. Select the context again"
                 .to_owned(),
+        })?;
+        let known = settings.id_token()?;
+        let Some(key) = settings.key() else {
+            // Nothing can replace the token, so its rest must be sufficient.
+            return match known {
+                Some(token) if token.lasts(SignedDuration::ZERO) => Ok(token),
+                Some(_) => Err(sign_in_again(format!(
+                    "The token expired, and the kubeconfig contains no `{REFRESH_TOKEN}`"
+                ))),
+                None => Err(sign_in_again(format!(
+                    "The kubeconfig contains no `{ID_TOKEN}`"
+                ))),
+            };
         };
-        let key = Key::of(settings(&config.auth_info).ok_or_else(changed)?);
-        let mut create = || {
-            let layer = create_layer(&mut config, server)?.ok_or_else(changed)?;
-            Ok(Arc::new(layer))
-        };
-        let Some(key) = key else {
-            return create();
-        };
+        Session::of(key).token(&settings, known, time).await
+    }
+}
+
+impl Session {
+    fn of(key: Key) -> Arc<Self> {
         let mut sessions = SESSIONS.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(layer) = sessions.get(&key) {
-            return Ok(layer.clone());
+        let refresh_token = key.refresh_token.clone();
+        let create = || {
+            Arc::new(Self {
+                state: Mutex::new(State {
+                    id_token: None,
+                    refresh_token,
+                    place: None,
+                }),
+            })
+        };
+        sessions.entry(key).or_insert_with(create).clone()
+    }
+
+    /// Returns a token that lasts for a time. `known` is the token in the kubeconfig, which
+    /// another program can renew.
+    async fn token(
+        &self,
+        settings: &Settings,
+        known: Option<IdToken>,
+        time: SignedDuration,
+    ) -> Result<IdToken, Error> {
+        // The lock lets parallel requests share one renewal.
+        let mut state = self.state.lock().await;
+        let tokens = [state.id_token.clone(), known];
+        let newest = tokens
+            .into_iter()
+            .flatten()
+            .max_by_key(|token| token.expires_at);
+        if let Some(token) = newest.filter(|token| token.lasts(time)) {
+            return Ok(token);
         }
-        let layer = create()?;
-        sessions.insert(key, layer.clone());
-        Ok(layer)
+        let (tokens, place) = provider::renew(settings, &state.refresh_token, state.place).await?;
+        state.place = Some(place);
+        // The present refresh token can be used, so the next one is important even if the
+        // answer contains no valid token.
+        if let Some(token) = tokens.refresh_token {
+            state.refresh_token = token;
+        }
+        let token = tokens.id_token.ok_or_else(|| {
+            sign_in_again("The identity provider returned no ID token".to_owned())
+        })?;
+        let token = IdToken::parse(&token).ok_or_else(|| {
+            sign_in_again("The identity provider returned an ID token that is not valid".to_owned())
+        })?;
+        state.id_token = Some(token.clone());
+        Ok(token)
     }
 }
 
-fn settings(user: &AuthInfo) -> Option<&HashMap<String, String>> {
-    let provider = user.auth_provider.as_ref()?;
-    (provider.name == PROVIDER).then_some(&provider.config)
-}
-
-fn create_layer(config: &mut Config, server: &str) -> Result<Option<AuthLayer>, Error> {
-    if let Some(provider) = &mut config.auth_info.auth_provider {
-        // The kube crate needs both values in this form. `kubectl` accepts a public
-        // client without a secret, and an address with a slash at the end.
-        provider.config.entry(CLIENT_SECRET.to_owned()).or_default();
-        if let Some(issuer) = provider.config.get_mut(ISSUER) {
-            issuer.truncate(issuer.trim_end_matches('/').len());
-        }
-    }
-    config
-        .auth_layer()
-        .map_err(|error| Error::from_kube(error, server))
-}
-
-/// Explains why there is no token. An answer of the provider can contain tokens, so
-/// the text contains no part of it.
-pub(crate) fn explain(error: &oidc_errors::Error) -> Error {
-    use oidc_errors::{Error as Oidc, RefreshError, RefreshInitError};
-    let provider = "The identity provider";
-    let message = match error {
-        Oidc::IdTokenMissing => "The kubeconfig contains no `id-token`".to_owned(),
-        Oidc::IdToken(_) => "The `id-token` is not valid".to_owned(),
-        Oidc::RefreshInit(RefreshInitError::MissingField(field)) => {
-            format!("The token expired, and the kubeconfig contains no `{field}`")
-        }
-        Oidc::RefreshInit(_) => "The Mac contains no trusted certificates".to_owned(),
-        Oidc::Refresh(error) => match error {
-            RefreshError::InvalidURI(_) => format!("The `{ISSUER}` is not a valid address"),
-            RefreshError::HyperError(error) => return unreachable(error),
-            RefreshError::HyperUtilError(error) => return unreachable(error),
-            RefreshError::RequestFailed(status) => format!("{provider} answered with {status}"),
-            RefreshError::AuthorizationFailure => {
-                format!("{provider} rejected the refresh token")
-            }
-            RefreshError::NoIdTokenReceived => format!("{provider} returned no ID token"),
-            _ => format!("{provider} returned an unknown answer"),
-        },
-    };
+/// Explains why there is no token, and tells how to get one.
+fn sign_in_again(problem: String) -> Error {
     failure(format!(
-        "{message}. Sign in again with the program that writes the kubeconfig, and then reconnect"
+        "{problem}. Sign in again with the program that writes the kubeconfig, and then reconnect"
     ))
-}
-
-fn unreachable(error: &(dyn std::error::Error + 'static)) -> Error {
-    match Error::from_transport(error, "The identity provider") {
-        // The kube crate ignores `idp-certificate-authority`.
-        Error::Certificate { message, .. } => failure(format!(
-            "macOS does not trust the certificate of the identity provider: {message}. \
-             Add its certificate authority to your keychain"
-        )),
-        error => error,
-    }
 }
 
 fn failure(message: String) -> Error {
@@ -171,16 +258,15 @@ mod tests {
         time::Duration,
     };
 
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use rustls::{
         ServerConfig, ServerConnection, StreamOwned,
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject as _},
     };
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::*;
     use crate::{
-        Cluster, Control,
+        Cluster, Control, Namespaces, helm,
         request::Call,
         testing::{FakeServer, Request, environment, log_messages, write_context},
     };
@@ -219,10 +305,24 @@ mod tests {
         format!("header.{}.signature", URL_SAFE_NO_PAD.encode(claims))
     }
 
-    /// Starts an identity provider that accepts each refresh token only once: first
-    /// `refresh-1`, then `refresh-2`, and so on. Returns its address and the bodies of
-    /// the requests for a token.
-    fn start_provider(folder: &Path) -> (String, Arc<Mutex<Vec<String>>>) {
+    /// An identity provider that accepts each refresh token only once: first `refresh-1`,
+    /// then `refresh-2`, and so on.
+    struct Provider {
+        address: String,
+        /// The bodies of the requests for a token.
+        bodies: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Provider {
+        /// Returns the number of the requests for a token.
+        fn requests(&self) -> usize {
+            self.bodies.lock().unwrap().len()
+        }
+    }
+
+    /// Starts a provider. Its first token expires at a time in seconds, and the others
+    /// never expire.
+    fn start_provider(folder: &Path, first_expiry: i64) -> Provider {
         #[expect(deprecated, reason = "the other implementation needs a C library")]
         let provider = rustls::crypto::ring::default_provider();
         let certificate = CertificateDer::from_pem_file(folder.join("server.pem")).unwrap();
@@ -236,9 +336,12 @@ mod tests {
         let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("https://{}", listener.local_addr().unwrap());
-        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let bodies = Arc::<Mutex<_>>::default();
         let endpoint = format!("{address}/token");
-        let received = bodies.clone();
+        let provider = Provider {
+            address,
+            bodies: Arc::clone(&bodies),
+        };
         thread::spawn(move || {
             let mut count = 0;
             for stream in listener.incoming() {
@@ -253,13 +356,12 @@ mod tests {
                 } else {
                     let body = String::from_utf8(request.body).unwrap();
                     let is_next = body.contains(&format!("refresh_token=refresh-{}", count + 1));
-                    received.lock().unwrap().push(body);
+                    bodies.lock().unwrap().push(body);
                     match is_next {
                         true => {
                             count += 1;
                             let refresh_token = format!("refresh-{}", count + 1);
-                            // The first successor expires at once.
-                            let expiry = if count == 1 { 1 } else { FOREVER };
+                            let expiry = if count == 1 { first_expiry } else { FOREVER };
                             let id_token = token(&count.to_string(), expiry);
                             (
                                 200,
@@ -280,7 +382,7 @@ mod tests {
                 let _ = stream.get_mut().flush();
             }
         });
-        (address, bodies)
+        provider
     }
 
     /// Runs a test in a copy of the process with `SSL_CERT_FILE`. The app then trusts the
@@ -304,11 +406,11 @@ mod tests {
     }
 
     /// Returns a user in a kubeconfig whose token expired.
-    fn user(issuer: &str, refresh: &str) -> Value {
+    fn user(provider: &Provider, refresh: &str) -> Value {
         json!({"auth-provider": {"name": "oidc", "config": {
             "client-id": "wheelhouse",
             "id-token": token("old", 1),
-            "idp-issuer-url": format!("{issuer}/"),
+            "idp-issuer-url": format!("{}/", provider.address),
             "refresh-token": refresh,
         }}})
     }
@@ -333,9 +435,9 @@ mod tests {
         let Some(folder) = certificates("all_connections_share_the_tokens_of_a_user") else {
             return;
         };
-        let (issuer, bodies) = start_provider(&folder);
+        let provider = start_provider(&folder, 1);
         let (server, other) = (start_server(), start_server());
-        let user = user(&issuer, "refresh-1");
+        let user = user(&provider, "refresh-1");
         let cluster = server.connect_as(&user);
         assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
 
@@ -346,7 +448,7 @@ mod tests {
         drop((cluster, another));
         let cluster = server.connect_as(&user);
         assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
-        assert_eq!(bodies.lock().unwrap().len(), 2);
+        assert_eq!(provider.requests(), 2);
     }
 
     #[test]
@@ -355,9 +457,9 @@ mod tests {
             return;
         };
         log_messages();
-        let (issuer, bodies) = start_provider(&folder);
+        let provider = start_provider(&folder, 1);
         let server = start_server();
-        let user = |refresh: &str| user(&issuer, refresh);
+        let user = |refresh: &str| user(&provider, refresh);
         let read = |cluster: &Cluster| read(cluster, &server);
 
         // The connection reads the version with the first successor.
@@ -366,11 +468,11 @@ mod tests {
         let before = fs::read_to_string(&kubeconfig).unwrap();
         assert_eq!(read(&cluster), Ok(token("2", FOREVER)));
         assert_eq!(read(&cluster), Ok(token("2", FOREVER)));
-        assert_eq!(bodies.lock().unwrap().len(), 2);
+        assert_eq!(provider.requests(), 2);
         // Another sign-in keeps the token, because the first refresh token is used.
         cluster.reconnect();
         assert_eq!(read(&cluster), Ok(token("2", FOREVER)));
-        assert_eq!(bodies.lock().unwrap().len(), 2);
+        assert_eq!(provider.requests(), 2);
         assert_eq!(fs::read_to_string(&kubeconfig).unwrap(), before);
 
         // The kubeconfig contains the tokens of a new sign-in.
@@ -390,9 +492,9 @@ mod tests {
             error.to_string().contains("rejected the refresh token"),
             "{error}"
         );
-        let count = bodies.lock().unwrap().len();
+        let count = provider.requests();
         assert_eq!(read(&cluster), Err(error));
-        assert_eq!(bodies.lock().unwrap().len(), count);
+        assert_eq!(provider.requests(), count);
 
         // The kubeconfig contains no refresh token.
         let mut config = user("refresh-4");
@@ -414,5 +516,46 @@ mod tests {
         for secret in ["hunter2", "refresh-1", "refresh-2", ".signature"] {
             assert!(!messages.contains(secret), "{secret}");
         }
+    }
+
+    #[test]
+    fn helm_gets_a_token_that_lasts() {
+        let Some(folder) = certificates("helm_gets_a_token_that_lasts") else {
+            return;
+        };
+        // The first token is sufficient for a request, but not for an upgrade.
+        let soon = Timestamp::now().as_second() + 120;
+        let provider = start_provider(&folder, soon);
+        let server = helm::tests::server(&[]);
+        // The program shows the token in its message, which must not reach the user.
+        helm::tests::write_program(
+            &server,
+            "cd \"$(dirname \"$0\")\"\n\
+             printf '%s' \"${HELM_KUBETOKEN-unset}\" > token\n\
+             printf '%s' \"$*\" > arguments\n\
+             echo \"token $HELM_KUBETOKEN\" >&2\nexit 1",
+        );
+        let recorded = |name: &str| fs::read_to_string(server.folder.path().join(name)).unwrap();
+        let uninstall = |cluster: &Cluster| {
+            let control = Control::default();
+            let releases = cluster.releases(&Namespaces::All, &control).unwrap();
+            let result = cluster.uninstall_release(&releases.releases[0], &control);
+            result.unwrap_err().to_string()
+        };
+        log_messages();
+        let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        assert_eq!(read(&cluster, &server), Ok(token("1", soon)));
+        let message = uninstall(&cluster);
+        assert_eq!(recorded("token"), token("2", FOREVER));
+        for text in [message, recorded("arguments"), log_messages()] {
+            assert!(!text.contains(".signature"), "{text}");
+        }
+        // The connection uses the same session.
+        uninstall(&cluster);
+        assert_eq!(provider.requests(), 2);
+
+        // Another user needs no variable.
+        uninstall(&server.connect_as(&json!({"token": "hunter2"})));
+        assert_eq!(recorded("token"), "unset");
     }
 }
