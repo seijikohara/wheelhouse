@@ -129,10 +129,17 @@ The last rules apply to the texts and the code:
 - **No blocking call on the main thread:** The functions of `wheelhouse_core` with a `Control` parameter wait for the cluster. Call the functions on a background thread.
 - **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
 
+## Components and dependencies
+
+- **Components:** Build the window with the components of [GPUI Kit](https://gpui-kit.com). Create an own element only if GPUI Kit has no component with the function, and describe the reason in a comment.
+- **Versions:** Keep each crate at its latest version. The command `cargo update --dry-run --verbose` lists the crates with a newer version.
+- **Older versions:** If another crate needs an older version, write the reason above the entry in `Cargo.toml`.
+- **Unused crates:** Remove each crate and each feature that the code does not use.
+
 ## Sign the app with your own certificate
 
-By default, `script/bundle` creates an ad hoc signature.
-macOS cannot recognize two builds with an ad hoc signature as the same app.
+By default, `script/bundle` creates an ad hoc signature, so macOS cannot recognize two builds as the same app.
+
 A certificate from your own keychain gives your builds the same identity on your own Mac:
 
 1. Open **Keychain Access**, and select **Keychain Access** > **Certificate Assistant** > **Create a Certificate**.
