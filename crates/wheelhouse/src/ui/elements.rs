@@ -21,6 +21,7 @@ use gpui_kit::{
             EmptyTitle,
         },
         h_flex,
+        input::{Editor, EditorState},
         notification::{Notification, NotificationType},
         scroll::Scrollbar,
         spinner::Spinner,
@@ -54,6 +55,17 @@ pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
         .font_family(cx.theme().mono_font_family.clone())
         .child(text.into())
+}
+
+/// Shows an editor for code in the space of its parent.
+///
+/// The usual text size of the library is a number of pixels, so it does not follow the
+/// settings.
+pub fn code_editor(state: &Entity<EditorState>) -> Editor {
+    Editor::new(state)
+        .appearance(false)
+        .h_full()
+        .text_size(BODY)
 }
 
 /// Shows a text in which backticks mark names and commands.

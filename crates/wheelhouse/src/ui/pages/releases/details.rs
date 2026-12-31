@@ -12,7 +12,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         collapsible::Collapsible,
         h_flex,
-        input::{Editor, EditorState},
+        input::EditorState,
         tab::{Tab, TabBar},
         v_flex,
     },
@@ -32,13 +32,13 @@ use crate::{
         proposal::{Proposal, Proposals},
         release::{documents, health, manifest, state, store_name},
     },
-    theme::{BODY, CAPTION, TITLE, health_color},
+    theme::{BODY, TITLE, health_color},
     ui::{
         dialogs::review,
         differences::Differences,
         elements::{
-            alert, caption, disclosure, explained, fact, facts, heading, icon_button, paragraph,
-            plain, reading, scroll_area, state_shape,
+            alert, caption, code_editor, disclosure, explained, fact, facts, heading, icon_button,
+            paragraph, plain, reading, scroll_area, state_shape,
         },
     },
 };
@@ -563,13 +563,10 @@ impl ReleaseDetails {
 
 /// Shows a text that the user can select but not change.
 fn viewer(editor: &Entity<EditorState>, label: &'static str) -> impl IntoElement + use<> {
-    div().flex_1().min_h_0().text_size(CAPTION).child(
-        Editor::new(editor)
-            .readonly(true)
-            .appearance(false)
-            .h_full()
-            .aria_label(label),
-    )
+    div()
+        .flex_1()
+        .min_h_0()
+        .child(code_editor(editor).readonly(true).aria_label(label))
 }
 
 impl Render for ReleaseDetails {
