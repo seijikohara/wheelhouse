@@ -102,14 +102,20 @@ pub fn cpu(millis: u64) -> String {
 /// Returns a number of bytes, such as "128 MiB" or "1.5 GiB".
 pub fn bytes(bytes: u64) -> String {
     const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    // A value below 10 has one decimal place.
+    let round = |amount: f64| match (amount * 10.0).round() / 10.0 {
+        tenths if tenths < 10.0 => tenths,
+        _ => amount.round(),
+    };
     let mut amount = bytes as f64;
     let mut unit = 0;
-    while amount >= KIBIBYTE && unit + 1 < UNITS.len() {
+    // The rounded value decides, because 1023.9 MiB is 1 GiB.
+    while round(amount) >= KIBIBYTE && unit + 1 < UNITS.len() {
         amount /= KIBIBYTE;
         unit += 1;
     }
-    let precision = usize::from(unit > 0 && amount < 10.0 && amount.fract() >= 0.05);
-    format!("{amount:.precision$} {}", UNITS[unit])
+    // The notation of a number leaves out ".0".
+    format!("{} {}", round(amount), UNITS[unit])
 }
 
 /// Returns a path with `~` instead of the home folder.
@@ -164,6 +170,10 @@ mod tests {
         assert_eq!(bytes(128 << 20), "128 MiB");
         assert_eq!(bytes(3 << 29), "1.5 GiB");
         assert_eq!(bytes(1 << 30), "1 GiB");
+        // 9.96 GiB and 1.97 GiB need a rounded value without a decimal place.
+        assert_eq!(bytes(10_694_468_567), "10 GiB");
+        assert_eq!(bytes(2_115_271_393), "2 GiB");
+        assert_eq!(bytes((1 << 30) - 1), "1 GiB");
     }
 
     #[test]
