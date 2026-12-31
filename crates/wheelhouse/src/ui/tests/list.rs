@@ -530,3 +530,26 @@ fn an_object_that_disappears_during_the_first_reading_leaves_the_selection(
     assert_eq!(app.shown_names(), ["b", "d", "f"]);
     assert!(app.selected_names().is_empty());
 }
+
+#[gpui_kit::test]
+fn the_arrow_keys_move_in_a_menu_after_a_removal(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.click_with(1, Modifiers::none());
+    app.remove_config_map("d");
+    app.open_menu(0);
+    for key in ["down", "up"] {
+        app.press(key);
+        assert!(app.selected_names().is_empty(), "{key} moves the selection");
+        assert_eq!(app.marked_row(), Some(0));
+    }
+    // The key moves from the first command to the last one, which deletes.
+    app.press("enter");
+    app.wait(Duration::from_secs(1));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls(), Vec::<String>::new());
+    // The position of the removed object is still valid.
+    app.press("down");
+    assert_eq!(app.selected_names(), ["f"]);
+}

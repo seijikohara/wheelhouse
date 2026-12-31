@@ -542,14 +542,18 @@ impl ListPage {
             .update(cx, |table, _| table.delegate_mut().selected = selected);
     }
 
-    /// Continues at the position of a row that disappeared. Returns whether there is one.
-    fn resume(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Continues at the position of a row that disappeared. Without such a row, the table
+    /// handles the key.
+    fn resume(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // An open menu is a part of the table, and has the focus.
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let position = self.gap.take();
-        let Some((position, last)) = position.zip(self.shown.len().checked_sub(1)) else {
-            return false;
-        };
-        self.select_row(position.min(last), cx);
-        true
+        if let Some((position, last)) = position.zip(self.shown.len().checked_sub(1)) {
+            self.select_row(position.min(last), cx);
+            cx.stop_propagation();
+        }
     }
 
     fn open(&self, cx: &mut Context<Self>) {
@@ -709,15 +713,11 @@ impl ListPage {
                 cx.stop_propagation();
                 this.select_rows((0..this.shown.len()).collect(), cx);
             }))
-            .capture_action(cx.listener(|this, _: &SelectDown, _, cx| {
-                if this.resume(cx) {
-                    cx.stop_propagation();
-                }
+            .capture_action(cx.listener(|this, _: &SelectDown, window, cx| {
+                this.resume(window, cx);
             }))
-            .capture_action(cx.listener(|this, _: &SelectUp, _, cx| {
-                if this.resume(cx) {
-                    cx.stop_propagation();
-                }
+            .capture_action(cx.listener(|this, _: &SelectUp, window, cx| {
+                this.resume(window, cx);
             }))
             .child(data_table::table(
                 &self.table,
