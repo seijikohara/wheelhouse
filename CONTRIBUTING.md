@@ -60,6 +60,7 @@ These modules contain the most important decisions:
 | `wheelhouse/src/engine.rs` | Separates the app from the network, so the tests can replace the cluster |
 | `wheelhouse/src/model/proposal.rs` | Contains the texts, the work, and the undo of each change |
 | `wheelhouse/src/model/secret.rs` | Hides the values of Secrets |
+| `wheelhouse/src/model/usage.rs` | Keeps the history of CPU and memory, with its limits |
 | `wheelhouse/src/settings.rs` | Reads and writes the settings, and lists the production names |
 | `wheelhouse/src/actions.rs` | Contains the menus and the keyboard shortcuts |
 | `wheelhouse/src/ui` | Draws the window |

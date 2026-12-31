@@ -11,8 +11,8 @@ use futures_util::StreamExt as _;
 use gpui_kit::{AppContext as _, Context as ViewContext, EventEmitter, SharedString, Task};
 use jiff::{SignedDuration, Timestamp};
 use wheelhouse_core::{
-    Action, ClusterVersion, Collection, Context, Control, Error, Measurement, Namespaces, Object,
-    ObjectKey, ObjectRef, Permissions, Query, Resource, ResourceType, WatchState,
+    Action, ClusterVersion, Collection, Context, Control, Error, Namespaces, Object, ObjectKey,
+    ObjectRef, Permissions, Query, Resource, ResourceType, WatchState,
 };
 use wheelhouse_insight::{self as insight, DIAGNOSED_KINDS, Summary, summarize};
 
@@ -20,6 +20,7 @@ use super::{
     Insight, KindId,
     insight::{Input, RESOLVED_TIME},
     kinds,
+    usage::Usage,
 };
 use crate::{
     engine::{Api, Engine},
@@ -49,15 +50,6 @@ struct Watch {
     resource: ResourceType,
     objects: Collection<Object>,
     _task: Task<()>,
-}
-
-/// The latest measurements.
-#[derive(Default)]
-pub struct Usage {
-    pub pods: HashMap<ObjectKey, Measurement>,
-    pub nodes: HashMap<ObjectKey, Measurement>,
-    /// The reason why there are no measurements.
-    pub problem: Option<Error>,
 }
 
 /// A part of the details.
@@ -309,7 +301,7 @@ impl ClusterModel {
         self.insight = Insight::default();
         self.explanation = None;
         self.interrupted_at = None;
-        self.usage = Usage::default();
+        self.usage.forget_latest();
         self.permissions.clear();
         self._measurement = None;
     }
@@ -604,16 +596,7 @@ impl ClusterModel {
                 });
                 let (pods, nodes) = work.await;
                 let interval = this.update(cx, |this, cx| {
-                    let map = |measurements: Vec<Measurement>| {
-                        let measurements = measurements.into_iter();
-                        measurements
-                            .map(|measurement| (measurement.key.clone(), measurement))
-                            .collect()
-                    };
-                    this.usage.problem = pods.as_ref().err().cloned();
-                    // Nodes need a permission that many people do not have.
-                    this.usage.nodes = nodes.map(map).unwrap_or_default();
-                    this.usage.pods = pods.map(map).unwrap_or_default();
+                    this.usage.record(pods, nodes, Instant::now());
                     cx.notify();
                     Settings::get(cx).metrics_interval
                 });

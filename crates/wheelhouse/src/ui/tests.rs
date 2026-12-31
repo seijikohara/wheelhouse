@@ -759,6 +759,35 @@ fn the_search_finds_lines_of_a_log(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_details_show_the_history_of_the_use(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let pod = app.pod("web");
+    app.show_tab(pod.clone(), DetailTab::Overview);
+    assert!(!app.has("cpu-history"));
+    let note = app.shown_in("usage-note");
+    assert!(note.contains("the second measurement"), "{note}");
+    app.wait(Duration::from_secs(31));
+    app.wait(Duration::from_secs(31));
+    assert!(!app.has("usage-note"));
+    let cpu = app.shown_in("cpu-history");
+    assert!(cpu.starts_with("CPU: ") && cpu.contains(" now, "), "{cpu}");
+    assert!(cpu.ends_with(" in 1 minute"), "{cpu}");
+    assert!(app.shown_in("memory-history").contains(" MiB"));
+    app.show_tab(app.object("Node", "node-a"), DetailTab::Overview);
+    let cpu = app.shown_in("cpu-history");
+    assert_eq!(cpu, "CPU: 1.35 now, 1.15 to 1.35 in 1 minute");
+
+    // The history stays, and the reason for the missing values appears.
+    app.engine.staging.forbid("PodMetrics");
+    app.wait(Duration::from_secs(31));
+    app.show_tab(pod, DetailTab::Overview);
+    assert!(app.has("cpu-history"));
+    let note = app.shown_in("usage-note");
+    assert!(note.contains("Install metrics-server"), "{note}");
+}
+
+#[gpui_kit::test]
 fn a_shell_receives_the_keys(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("staging");

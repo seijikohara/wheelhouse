@@ -40,6 +40,11 @@ const WINDOW: Size<Pixels> = size(px(1_440.), px(900.));
 /// The home folder of the user of the invented clusters. It does not exist on this Mac.
 const HOME: &str = "/Users/mina";
 
+/// The time between two measurements of the use of a new installation.
+const METRICS_INTERVAL: Duration = Duration::from_secs(30);
+/// The measurements for a graph of 20 minutes.
+const MEASUREMENTS: usize = 40;
+
 /// The positions of the tabs of a release.
 const MANIFEST: usize = 2;
 const HISTORY: usize = 3;
@@ -98,6 +103,13 @@ impl Scene<'_> {
     fn wait(&mut self, time: Duration) {
         self.cx.advance_clock(time);
         self.cx.run_until_parked();
+    }
+
+    /// Lets the app measure the use several times.
+    fn measure(&mut self) {
+        for _ in 0..MEASUREMENTS {
+            self.wait(METRICS_INTERVAL);
+        }
     }
 
     /// Types a text into the field with the focus.
@@ -314,6 +326,17 @@ const OTHER: &[(&str, Act)] = &[
     ("other-services", |scene| {
         scene.open("staging")?;
         scene.press("cmd-4 down")
+    }),
+    ("other-node-use", |scene| {
+        scene.open("staging")?;
+        scene.measure();
+        let node = object("Node", "node-b");
+        scene.show(Destination::Object(node, DetailTab::Overview))
+    }),
+    ("other-pod-use", |scene| {
+        scene.open("staging")?;
+        scene.measure();
+        scene.show(Destination::Object(pod("web")?, DetailTab::Overview))
     }),
     ("other-releases", |scene| {
         scene.open("staging")?;

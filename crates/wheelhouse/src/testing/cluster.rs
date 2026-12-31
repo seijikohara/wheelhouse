@@ -49,6 +49,8 @@ struct State {
     failures: HashMap<String, Error>,
     /// The answers to the checks of a deletion or of an eviction by the name of the object.
     checks: HashMap<String, Check>,
+    /// The number of the measurements of pods and of nodes.
+    measurements: (usize, usize),
     /// The reason why no watch receives objects.
     interruption: Option<Error>,
 }
@@ -838,6 +840,16 @@ impl Api for InventedCluster {
     }
 
     fn measure_nodes(&self, _: &Control) -> Result<Vec<Measurement>, Error> {
+        let number = {
+            let mut state = lock(&self.state);
+            state.check(&ResourceType::cluster_wide(
+                "",
+                "v1",
+                "NodeMetrics",
+                "nodes",
+            ))?;
+            next_number(&mut state.measurements.1)
+        };
         let used = [
             ("node-a", 1_250, 7_200),
             ("node-b", 2_900, 9_800),
@@ -845,12 +857,16 @@ impl Api for InventedCluster {
         ];
         Ok(used
             .into_iter()
-            .map(|(name, cpu, memory)| measurement(None, name, "", cpu, memory))
+            .map(|(name, cpu, memory)| measurement(None, name, "", (cpu, memory), number))
             .collect())
     }
 
     fn measure_pods(&self, query: &Query, _: &Control) -> Result<Vec<Measurement>, Error> {
-        let state = lock(&self.state);
+        let mut state = lock(&self.state);
+        if state.forbidden.contains(&"PodMetrics") {
+            return Err(Error::NoMetrics);
+        }
+        let number = next_number(&mut state.measurements.0);
         let pods = state.select(&ResourceType::pods(), query).into_iter();
         Ok(pods
             .filter(|pod| pod.json()["status"]["containerStatuses"][0]["ready"] == true)
@@ -860,7 +876,13 @@ impl Api for InventedCluster {
                 let container = pod.json()["spec"]["containers"][0]["name"].clone();
                 let container = container.as_str().unwrap_or_default();
                 let (cpu, memory) = (sum * 37 % 180 + 8, sum * 53 % 150 + 60);
-                measurement(pod.namespace(), pod.name(), container, cpu, memory)
+                measurement(
+                    pod.namespace(),
+                    pod.name(),
+                    container,
+                    (cpu, memory),
+                    number,
+                )
             })
             .collect())
     }
@@ -914,23 +936,36 @@ impl Api for InventedCluster {
     }
 }
 
+/// Counts a measurement, and returns its number from 0.
+fn next_number(count: &mut usize) -> usize {
+    *count += 1;
+    *count - 1
+}
+
+/// Creates a measurement with its processor time in thousandths and its memory in MiB. The
+/// number decides the time and the deviation from these amounts.
 fn measurement(
     namespace: Option<&str>,
     name: &str,
     container: &str,
-    cpu: u64,
-    memory: u64,
+    (cpu, memory): (u64, u64),
+    number: usize,
 ) -> Measurement {
+    /// The deviations in percent. The first one shows the original amounts.
+    const CPU: [u64; 8] = [100, 92, 108, 131, 117, 96, 84, 103];
+    const MEMORY: [u64; 6] = [100, 101, 103, 104, 97, 98];
     let amounts = Amounts {
-        cpu_millis: Some(cpu),
-        memory_bytes: Some(memory << 20),
+        cpu_millis: Some(cpu * CPU[number % CPU.len()] / 100),
+        memory_bytes: Some((memory << 20) * MEMORY[number % MEMORY.len()] / 100),
     };
+    // The clock of a test does not move, so the number replaces it.
+    let time = SignedDuration::from_secs(30 * number as i64);
     Measurement {
         key: ObjectKey {
             namespace: namespace.map(str::to_owned),
             name: name.to_owned(),
         },
-        measured_at: Some(Timestamp::now()),
+        measured_at: Some(Timestamp::now() + time),
         total: amounts,
         containers: [(container.to_owned(), amounts)]
             .into_iter()

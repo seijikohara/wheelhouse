@@ -5,6 +5,7 @@ mod events;
 mod overview;
 mod relations;
 mod shell;
+mod usage;
 mod values;
 mod yaml;
 

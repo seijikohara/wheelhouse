@@ -13,6 +13,7 @@ pub mod proposal;
 pub mod release;
 pub mod schedule;
 pub mod secret;
+pub mod usage;
 
 pub use cluster::{ClusterEvent, ClusterModel, Connection, Destination, DetailTab};
 pub use insight::{Insight, Item};

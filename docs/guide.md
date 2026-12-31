@@ -237,6 +237,17 @@ The tab **Relations** shows at most three objects of each kind in a row. It cont
 
 The overview shows environment variables. If a pod contains a value directly, the value is readable.
 
+### See the history of CPU and memory
+
+The overview of a pod or a node shows two graphs, **CPU** and **Memory**.
+Each graph starts at zero. The text below it contains the present, the lowest, and the highest amount.
+
+- **Start:** Wheelhouse records the use only while the context is connected.
+- **End:** A graph covers at most one hour. Wheelhouse keeps the values in memory, and deletes them when you close the tab of the context.
+- **Large clusters:** With more than about 400 pods and nodes, the graphs cover a shorter time.
+- **Gaps:** The line has a gap if Wheelhouse did not measure for more than 10 minutes, for example while the Mac slept.
+- **No graph:** The graphs need metrics-server. If the cluster reports no use, the section shows the reason.
+
 ### See the values of a ConfigMap or a Secret
 
 The section **Values** shows the content of a ConfigMap. It shows only the size of each value of a Secret.

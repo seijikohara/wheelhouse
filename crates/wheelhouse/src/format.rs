@@ -23,6 +23,11 @@ pub fn ago(time: Timestamp, now: Timestamp) -> String {
     }
 }
 
+/// Returns a time span in words, such as "3 minutes".
+pub fn duration(duration: SignedDuration) -> String {
+    long_duration(duration)
+}
+
 /// The clocks of two computers can differ, so the result is never negative.
 fn elapsed(time: Timestamp, now: Timestamp) -> SignedDuration {
     now.duration_since(time).max(SignedDuration::ZERO)
