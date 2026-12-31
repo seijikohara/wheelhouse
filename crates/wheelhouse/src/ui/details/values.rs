@@ -2,9 +2,13 @@
 
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex},
-    div, relative,
+    SharedString, Styled as _, Window,
+    component::{
+        ActiveTheme as _, Sizable as _, StyledExt as _,
+        button::{Button, ButtonVariants as _},
+        h_flex, v_flex,
+    },
+    relative,
 };
 use wheelhouse_core::{Action, Content, Object};
 
@@ -16,7 +20,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         dialogs::review::{self, Question},
-        elements::{caption, code, copy, icon_button, quiet_icon},
+        elements::{caption, code, copy_button, icon_button, quiet_icon},
     },
 };
 
@@ -74,20 +78,13 @@ impl DetailsPanel {
         let copied = value.as_text().map(str::to_owned);
         let reveal = is_secret.then(|| {
             let shown = key.to_owned();
-            let (hover, active) = (cx.theme().list_hover, cx.theme().muted);
-            div()
-                .id(("show-value", index))
-                .test_support()
-                .role(Role::Button)
-                .aria_label(format!("Press and hold to show {key}"))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size_6()
-                .rounded(cx.theme().radius)
-                .hover(|this| this.bg(hover))
-                .active(|this| this.bg(active))
-                .child(quiet_icon(IconName::Eye, cx))
+            Button::new(("show-value", index))
+                .ghost()
+                .small()
+                .icon(quiet_icon(IconName::Eye, cx))
+                .accessibility_label(format!("Press and hold to show {key}"))
+                // Only the pointer can hold the button.
+                .tab_stop(false)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, _, cx| {
@@ -104,10 +101,8 @@ impl DetailsPanel {
                     cx.listener(|this, _, _, cx| this.hide(cx)),
                 )
         });
-        let copy_button = copied.clone().map(|text| {
-            icon_button(("copy-value", index), IconName::Copy, "Copy the value")
-                .on_click(move |_, window, cx| copy(text.clone(), "the value", window, cx))
-        });
+        let copy_button =
+            (copied.clone()).map(|text| copy_button(("copy-value", index), text, "the value"));
         let known = (
             key.to_owned(),
             if is_secret {

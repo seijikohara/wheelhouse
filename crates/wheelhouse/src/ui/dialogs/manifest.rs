@@ -1,11 +1,11 @@
 //! Reads the YAML of new or changed objects.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
+    Render, SharedString, Styled as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         dialog::{DialogFooter, DialogId},
         h_flex,
@@ -27,7 +27,7 @@ use crate::{
         secret::{has_hidden_values, readable_yaml, restore_values},
     },
     theme::CAPTION,
-    ui::elements::{banner, paragraph, plain},
+    ui::elements::{alert, paragraph, plain},
 };
 
 const WIDTH: f32 = 720.;
@@ -287,12 +287,8 @@ impl ManifestDialog {
 impl Render for ManifestDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let problem = self.problem.clone().map(|problem| {
-            div()
-                .id("manifest-problem")
-                .test_support()
-                .role(Role::Note)
-                .aria_label(problem.clone())
-                .child(banner(IconName::OctagonAlert, cx.theme().red, problem, cx))
+            let icon = IconName::OctagonAlert;
+            alert("manifest-problem", icon, AlertVariant::Error, problem)
         });
         v_flex()
             .gap_3()

@@ -172,7 +172,7 @@ The protection does not replace the permissions (RBAC) of the cluster.
 | --- | --- | --- |
 | The list of the contexts is open | Memory | 28 MB |
 | The app is not in use | CPU time in 10 min | 0.01 s |
-| On the disk | Size of the app | 36 MB |
+| On the disk | Size of the app | 38 MB |
 | A list of 10,000 pods | Time until the first rows arrive | 21 ms |
 | A list of 10,000 pods | Time until all rows arrive | 426 ms |
 | A list of 10,000 pods | Time from a change in the cluster to the update | 7.2 ms |
@@ -182,7 +182,7 @@ A real cluster needs more time for a list, because the network adds time to each
 <details>
 <summary>Conditions of the measurement</summary>
 
-- **Build:** A release build on December 31, 2026
+- **Build:** A release build on January 1, 2027. The times of the list come from a release build on December 31, 2026.
 - **Mac:** Apple M2 Pro with 32 GB of memory and macOS 26.7.5
 - **Memory:** The physical footprint that the command `footprint` reports
 - **Memory and CPU time:** The page showed three contexts without a connection. The display slept during the measurement.

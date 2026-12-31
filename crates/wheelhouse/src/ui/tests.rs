@@ -1,19 +1,28 @@
 //! Tests of the window with invented clusters.
 
 mod failures;
+mod list;
+mod settings;
+mod sidebar;
 mod small_window;
 mod stopping;
+mod tabs;
 
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, ElementId, Entity, ScrollDelta, TestAppContext,
-    VisualTestContext, base::Root, point, px, size, test::TestWindowExt as _,
+    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, Hsla, InputEvent as _,
+    MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Role, TestAppContext,
+    VisualTestContext, Window,
+    base::Root,
+    point, px, size,
+    test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
 };
 use wheelhouse_core::{
-    Context as ClusterContext, Error, Namespaces, Notice, Object, ObjectRef, Owner, ResourceType,
+    Context as ClusterContext, Control, Error, Namespaces, Notice, Object, ObjectRef, Owner,
+    Releases, ResourceType,
 };
-use wheelhouse_insight::Side;
+use wheelhouse_insight::{Health, Side};
 
 use super::{ClusterView, Shell, dialogs::review, object_commands::ObjectCommand, sidebar::Place};
 use crate::{
@@ -28,7 +37,7 @@ use crate::{
     quit::QuitQuestion,
     settings::{Settings, Values},
     testing::{InventedEngine, resource},
-    theme,
+    theme::{self, health_color},
 };
 
 /// The window of the app.
@@ -83,6 +92,36 @@ impl<'a> TestApp<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Presses a key, holds it until macOS repeats it, and releases it.
+    fn press_long(&mut self, key: &str) {
+        const REPEATS: usize = 5;
+        for is_held in std::iter::once(false).chain([true; REPEATS]) {
+            self.act(|window, cx| window.key_down(key, is_held, cx));
+        }
+        self.act(|window, cx| window.key_up(key, cx));
+    }
+
+    /// Moves the focus with the Tab key to an element.
+    fn focus_by_tab(&mut self, id: impl Into<ElementId>) {
+        const MOST_STOPS: usize = 100;
+        let id = id.into();
+        for _ in 0..MOST_STOPS {
+            if self.has_focus(id.clone()) {
+                return;
+            }
+            self.press("tab");
+        }
+        panic!("The Tab key does not reach {id:?}");
+    }
+
+    /// Changes the window, and waits for the work that follows.
+    fn act(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.cx
+            .update_window(self.window, |_, window, cx| act(window, cx))
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
     fn input(&mut self, text: &str) {
         self.cx
             .update_window(self.window, |_, window, cx| {
@@ -101,6 +140,16 @@ impl<'a> TestApp<'a> {
             })
             .unwrap();
         self.cx.run_until_parked();
+    }
+
+    /// Clicks the element with a name for VoiceOver.
+    fn click_name(&mut self, name: &str) {
+        self.act(|window, cx| {
+            window.render_frame(cx);
+            let center = window.find_by_label(name).bounds().center();
+            window.pointer_down(center, MouseButton::Left, cx);
+            window.pointer_up(center, MouseButton::Left, cx);
+        });
     }
 
     /// Presses a key while the work in the background waits.
@@ -208,6 +257,31 @@ impl<'a> TestApp<'a> {
     }
 }
 
+/// Clicks a place while the window does not draw. The kit draws before and after each event.
+fn click_without_drawing(
+    position: Point<Pixels>,
+    button: MouseButton,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let modifiers = window.modifiers();
+    let down = MouseDownEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+        first_mouse: false,
+    };
+    let up = MouseUpEvent {
+        button,
+        position,
+        modifiers,
+        click_count: 1,
+    };
+    window.dispatch_event(down.to_platform_input(), cx);
+    window.dispatch_event(up.to_platform_input(), cx);
+}
+
 #[gpui_kit::test]
 fn the_app_connects_only_after_a_click(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
@@ -230,12 +304,12 @@ fn a_connection_without_verification_shows_a_warning(cx: &mut TestAppContext) {
     };
     let mut app = TestApp::with_values(engine, values, cx);
     let warning = "does not verify the server";
-    assert!(app.shown_in(("cluster", 0_usize)).contains(warning));
+    assert!(app.shown_cluster().contains(warning));
     assert!(app.has("no-verification"), "the page before the connection");
     app.press("cmd-t");
     assert!(app.shown_in(("context", 0_usize)).contains(warning));
     app.click(("context", 0_usize));
-    assert!(app.shown_in(("cluster", 0_usize)).contains(warning));
+    assert!(app.shown_cluster().contains(warning));
 }
 
 #[gpui_kit::test]
@@ -244,7 +318,7 @@ fn a_verified_connection_shows_no_warning(cx: &mut TestAppContext) {
     let warning = "does not verify the server";
     assert!(!app.shown_in(("context", 0_usize)).contains(warning));
     app.open("staging");
-    assert!(!app.shown_in(("cluster", 0_usize)).contains(warning));
+    assert!(!app.shown_cluster().contains(warning));
 }
 
 #[gpui_kit::test]
@@ -346,7 +420,7 @@ fn the_settings_remove_a_protection_only_with_the_name(cx: &mut TestAppContext) 
             .update(|cx| Settings::get(cx).is_protected(&production))
     };
     app.press("cmd-,");
-    app.scroll_down("smaller-text");
+    app.click_name("Connections");
     app.click(("protected", 1_usize));
     assert!(is_protected(&mut app));
     app.input("staging");
@@ -368,17 +442,6 @@ fn the_settings_remove_a_protection_only_with_the_name(cx: &mut TestAppContext) 
 }
 
 impl TestApp<'_> {
-    /// Scrolls to the end of the area that contains an element.
-    fn scroll_down(&mut self, id: impl Into<ElementId>) {
-        self.cx
-            .update_window(self.window, |_, window, cx| {
-                window.render_frame(cx);
-                window.scroll(id, ScrollDelta::Pixels(point(px(0.), px(-10_000.))), cx);
-            })
-            .unwrap();
-        self.cx.run_until_parked();
-    }
-
     /// Allows changes with the name of the context.
     fn unlock(&mut self) {
         let name = self.read(|model| model.context().name.clone());
@@ -569,7 +632,7 @@ fn the_app_always_names_the_types_that_it_cannot_read(cx: &mut TestAppContext) {
     app.wait(Duration::from_secs(2));
     assert!(!app.has("attention-title"));
     assert!(app.shown_in("unreadable-kinds").contains("Secrets"));
-    assert_eq!(app.shown_in("placeholder-title"), "No known problem");
+    assert_eq!(app.shown_in("empty-title"), "No known problem");
 }
 
 #[gpui_kit::test]
@@ -582,7 +645,7 @@ fn all_namespaces_have_small_letters_in_a_sentence(cx: &mut TestAppContext) {
     assert!(title.contains("in all namespaces"), "{title}");
     app.engine.staging.forbid("ConfigMap");
     app.show(Destination::Kind(resource("ConfigMap")));
-    let title = app.shown_in("placeholder-title");
+    let title = app.shown_in("empty-title");
     assert!(title.ends_with("in all namespaces"), "{title}");
 }
 
@@ -599,17 +662,17 @@ fn the_problems_stay_during_an_interruption(cx: &mut TestAppContext) {
     };
     let before = problems(&app);
     assert!(!before.is_empty());
-    assert!(app.shown_in(("cluster", 0_usize)).contains("connected"));
+    assert!(app.shown_cluster().contains("connected"));
     assert!(!app.has("reconnect"));
     app.engine.staging.interrupt();
     app.wait(Duration::from_secs(2));
     assert_eq!(problems(&app), before);
     assert!(app.has("reconnect"));
-    assert!(app.shown_in(("cluster", 0_usize)).contains("not live"));
+    assert!(app.shown_cluster().contains("not live"));
     app.engine.staging.restore();
     app.wait(Duration::from_secs(2));
     assert!(!app.has("reconnect"));
-    assert!(!app.shown_in(("cluster", 0_usize)).contains("not live"));
+    assert!(!app.shown_cluster().contains("not live"));
     // The app explains the objects again after the interruption.
     app.engine.staging.remove("Service", "shop", "search");
     app.wait(Duration::from_secs(2));
@@ -722,7 +785,7 @@ fn a_log_moves_to_the_bottom_and_stays_there(cx: &mut TestAppContext) {
     app.show_tab(app.object("Deployment", "web"), DetailTab::Logs);
     assert!(app.has("log"));
     app.click("keep-log");
-    assert!(app.has(("dock-tab", 0_usize)));
+    assert!(app.has(("close-dock-tab", 0_usize)));
     app.press("cmd-2");
     assert!(app.has("log"));
     app.press("ctrl-`");
@@ -758,6 +821,70 @@ fn the_search_finds_lines_of_a_log(cx: &mut TestAppContext) {
     assert_eq!(state(&app).2, found);
     app.press("escape");
     assert_eq!(state(&app), (None, 0, shown));
+}
+
+/// The bar of the ready pods in the details of a workload.
+#[derive(Debug, PartialEq)]
+struct ReadyBar {
+    role: Role,
+    name: String,
+    percent: f64,
+    color: Hsla,
+}
+
+impl TestApp<'_> {
+    /// Changes the pods of the Deployment `search`, and returns the bar in its details.
+    fn ready_bar(&mut self, ready: u32, wanted: u32) -> ReadyBar {
+        let mut search = self.json("Deployment", "search");
+        search["spec"]["replicas"] = wanted.into();
+        search["status"]["readyReplicas"] = ready.into();
+        self.engine.staging.put(search);
+        self.cx.run_until_parked();
+        self.show_tab(self.object("Deployment", "search"), DetailTab::Overview);
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                let bar = window.find("ready-pods");
+                let bounds = bar.bounds().scale(window.scale_factor());
+                let quads = window.painted_quads();
+                // The amount is above the track.
+                let amount = quads.iter().rfind(|quad| {
+                    quad.bounds.origin == bounds.origin
+                        && quad.bounds.size.height == bounds.size.height
+                });
+                ReadyBar {
+                    role: bar.role().unwrap(),
+                    name: bar.label().unwrap_or_default().to_owned(),
+                    percent: bar.numeric_value().unwrap(),
+                    color: amount.unwrap().background.as_solid().unwrap(),
+                }
+            })
+            .unwrap()
+    }
+}
+
+#[gpui_kit::test]
+fn the_bar_of_the_pods_has_the_color_of_the_state(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let colors = |app: &mut TestApp<'_>| {
+        app.cx
+            .update(|cx| [Health::Good, Health::Pending].map(|health| health_color(health, cx)))
+    };
+    let [good, pending] = colors(&mut app);
+    assert_ne!(good, pending);
+    let bar = |percent, color| ReadyBar {
+        role: Role::ProgressIndicator,
+        name: "Ready pods".to_owned(),
+        percent,
+        color,
+    };
+    assert_eq!(app.ready_bar(2, 2), bar(100., good));
+    assert_eq!(app.ready_bar(1, 2), bar(50., pending));
+    // The share is above the limit that makes the bar of the use yellow.
+    assert_eq!(app.ready_bar(10, 10), bar(100., good));
+    // A cluster stops the additional pods after a smaller number.
+    assert_eq!(app.ready_bar(3, 2), bar(100., good));
 }
 
 #[gpui_kit::test]
@@ -840,7 +967,7 @@ fn the_option_key_of_an_open_shell_follows_the_settings(cx: &mut TestAppContext)
     assert!(prompt(&mut app));
 
     app.press("cmd-,");
-    app.click(("option-key", 0_u32));
+    app.click_name("Meta");
     assert!(!app.cx.read(|cx| Settings::get(cx).option_types_symbols));
 }
 
@@ -1056,6 +1183,34 @@ fn two_contexts_have_different_deployments(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_held_key_opens_a_part_only_once(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.show(Destination::Comparison(None));
+    app.click("start-comparison");
+    let part = ("different", 0_usize);
+    let is_open = |app: &mut TestApp| {
+        app.cx
+            .update_window(app.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(part).expanded()
+            })
+            .unwrap()
+    };
+    // The page shows the fields of a few different objects at once.
+    assert_eq!(is_open(&mut app), Some(true));
+    app.click(part);
+    assert_eq!(is_open(&mut app), Some(false));
+    app.focus_by_tab(part);
+    for key in ["enter", "space"] {
+        let was_open = is_open(&mut app);
+        app.press_long(key);
+        assert_ne!(is_open(&mut app), was_open, "{key}");
+        assert!(app.has_focus(part), "{key}");
+    }
+}
+
+#[gpui_kit::test]
 fn a_comparison_of_a_secret_hides_its_values(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("staging");
@@ -1266,6 +1421,20 @@ fn an_upgrade_explains_its_problems(cx: &mut TestAppContext) {
     assert!(!app.has("review-upgrade"));
 }
 
+impl TestApp<'_> {
+    /// Returns the content of the first cell of a release for VoiceOver.
+    fn release_name(&mut self, row: usize) -> String {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                let row = window.within(("release", row));
+                let cells = row.find_all_by_role(Role::Cell);
+                cells[0].label().unwrap_or_default().to_owned()
+            })
+            .unwrap()
+    }
+}
+
 #[gpui_kit::test]
 fn the_releases_of_both_stores_are_in_the_list(cx: &mut TestAppContext) {
     let open = |forbidden: Option<&'static str>, cx: &mut TestAppContext| {
@@ -1284,7 +1453,7 @@ fn the_releases_of_both_stores_are_in_the_list(cx: &mut TestAppContext) {
         app.press("cmd-6");
         let mut shown = Vec::new();
         while app.has(("release", shown.len())) {
-            shown.push(app.shown_in(("release", shown.len())));
+            shown.push(app.release_name(shown.len()));
         }
         let hidden = app
             .has("hidden-releases")
@@ -1316,7 +1485,7 @@ fn the_releases_with_one_name_are_separate(cx: &mut TestAppContext) {
     app.engine.staging.copy_release("search");
     // The last row is the release in the ConfigMaps.
     app.open_upgrade("https://charts.example.com");
-    let shown = [0_usize, 1, 2, 3].map(|index| app.shown_in(("release", index)));
+    let shown = [0, 1, 2, 3].map(|index| app.release_name(index));
     assert_eq!(
         shown,
         [
@@ -1336,6 +1505,43 @@ fn the_releases_with_one_name_are_separate(cx: &mut TestAppContext) {
         .update(|cx| Settings::get(cx).contexts[&id].charts.clone());
     let keys: Vec<&str> = charts.keys().map(String::as_str).collect();
     assert_eq!(keys, ["configmap/shop/search"]);
+}
+
+#[gpui_kit::test]
+fn a_click_before_the_drawing_of_the_releases_shows_the_visible_release(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.press("cmd-6");
+    let shown = [0, 1, 2].map(|index| app.release_name(index));
+    assert_eq!(shown, ["edge-proxy", "orders-db", "search"]);
+    let page = app
+        .cluster()
+        .read_with(app.cx, |cluster, _| cluster.releases().unwrap().clone());
+    let mut releases = app.read(|model| {
+        let api = model.api().unwrap();
+        api.releases(model.namespaces(), &Control::default())
+            .unwrap()
+    });
+    releases
+        .releases
+        .retain(|release| release.name != "edge-proxy");
+    app.act(|window, cx| {
+        window.render_frame(cx);
+        let position = window.find(("release", 1_usize)).bounds().center();
+        page.update(cx, |page, cx| page.receive(Ok(releases), cx));
+        click_without_drawing(position, MouseButton::Left, window, cx);
+    });
+    let details = page.read_with(app.cx, |page, cx| page.shown_release(cx));
+    assert_eq!(details.as_deref(), Some("orders-db"));
+    assert_eq!(app.release_name(0), "orders-db");
+    // The open details follow the next reading.
+    app.press("down");
+    let details = page.read_with(app.cx, |page, cx| page.shown_release(cx));
+    assert_eq!(details.as_deref(), Some("search"));
+    page.update(app.cx, |page, cx| page.receive(Ok(Releases::default()), cx));
+    app.cx.run_until_parked();
+    let details = page.read_with(app.cx, |page, cx| page.shown_release(cx));
+    assert_eq!(details, None);
 }
 
 #[gpui_kit::test]
@@ -1540,6 +1746,8 @@ fn only_one_namespace_goes_at_a_time(cx: &mut TestAppContext) {
     app.press("tab");
     app.press("enter");
     assert!(app.calls().iter().all(|call| !call.starts_with("delete")));
+    // The Tab key moves the focus from the message back to the window.
+    app.press("tab");
     let types = [
         resource("Namespace"),
         ResourceType::cluster_wide(
@@ -2108,7 +2316,7 @@ fn another_row_does_not_discard_the_edited_yaml(cx: &mut TestAppContext) {
     app.edit_yaml();
     let selected = |app: &TestApp<'_>| {
         app.cluster().read_with(app.cx, |cluster, cx| {
-            let selected = cluster.list().unwrap().read(cx).selected();
+            let selected = cluster.list().unwrap().read(cx).selected(cx);
             selected.first().map(|object| object.name().to_owned())
         })
     };
@@ -2236,10 +2444,34 @@ fn a_secret_shows_its_value_only_while_the_button_is_down(cx: &mut TestAppContex
             details.shown_value().map(str::to_owned)
         })
     };
-    assert!(app.has(("show-value", 0_usize)));
-    app.click(("show-value", 0_usize));
-    // The click ended, so the value is hidden again.
     assert_eq!(shown(&app), None);
+    let mut center = Default::default();
+    app.act(|window, cx| {
+        window.render_frame(cx);
+        center = window.find(("show-value", 0_usize)).bounds().center();
+        window.pointer_down(center, MouseButton::Left, cx);
+    });
+    assert!(shown(&app).is_some());
+    app.act(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
+    assert_eq!(shown(&app), None);
+}
+
+#[gpui_kit::test]
+fn a_copy_button_copies_a_command_that_changed_after_the_last_copy(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.show_tab(app.pod("api"), DetailTab::Shell);
+    let copied = |app: &mut TestApp<'_>| {
+        app.click("copy-exec");
+        let copied = app.cx.read_from_clipboard().and_then(|item| item.text());
+        copied.unwrap()
+    };
+    let first = copied(&mut app);
+    app.click_name("Program");
+    app.input("zsh");
+    let second = copied(&mut app);
+    assert_ne!(first, second);
+    assert!(second.contains("zsh"), "{second}");
 }
 
 #[gpui_kit::test]

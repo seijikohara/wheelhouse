@@ -1,24 +1,34 @@
 //! Small elements that several parts of the window share.
 
-use std::ops::Range;
+use std::{
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+    ops::Range,
+};
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, Entity, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled, StyledText,
     TestSupportExt as _, Window, canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+        alert::{Alert, AlertVariant},
         button::{Button, ButtonVariants as _},
+        clipboard::Clipboard,
+        description_list::DescriptionList,
+        empty::{
+            Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+            EmptyTitle,
+        },
         h_flex,
         notification::{Notification, NotificationType},
         scroll::Scrollbar,
         spinner::Spinner,
+        tab::Tab,
+        tag::Tag,
         v_flex,
     },
-    div,
-    prelude::FluentBuilder as _,
-    px, relative,
+    div, px, relative, transparent_black,
 };
 
 use jiff::Timestamp;
@@ -27,7 +37,7 @@ use wheelhouse_insight::Health;
 use crate::{
     assets::IconName,
     format,
-    theme::{BODY, CAPTION, TITLE, health_color, lamp},
+    theme::{BODY, CAPTION, TITLE, health_color, lamp, text_width},
 };
 
 /// The widest line of an explanation in the middle of a page.
@@ -36,7 +46,8 @@ const EXPLANATION_WIDTH: f32 = 440.;
 const READING_WIDTH: f32 = 600.;
 /// The share of the limit in percent from which the bar has another color.
 const NEAR_LIMIT: u64 = 90;
-const FACT_NAME_WIDTH: f32 = 88.;
+/// The width of the names, with the space before the values.
+const FACT_NAME_WIDTH: f32 = 124.;
 
 /// Shows text in the font for code.
 pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
@@ -83,6 +94,16 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
         .child(text.into())
 }
 
+/// Shows the number of the problems.
+pub fn count_tag(count: usize, cx: &App) -> Tag {
+    let background = lamp(cx).opacity(0.22);
+    Tag::custom(background, cx.theme().foreground, transparent_black())
+        .small()
+        .flex_none()
+        .text_size(CAPTION)
+        .child(format::digits(count))
+}
+
 /// Shows an icon in the color of secondary information.
 pub fn quiet_icon(icon: IconName, cx: &App) -> Icon {
     Icon::new(icon)
@@ -107,6 +128,8 @@ pub fn state_shape(health: Health, cx: &App) -> Icon {
 
 /// Shows a used amount in a bar. The line in the bar is the reserved amount, and its
 /// end is the highest one.
+///
+/// The component `Progress` has no mark for the reserved amount.
 pub fn load_bar(used: u64, request: Option<u64>, limit: Option<u64>, cx: &App) -> Div {
     let theme = cx.theme();
     let request = request.filter(|request| *request > 0);
@@ -146,91 +169,50 @@ pub fn load_bar(used: u64, request: Option<u64>, limit: Option<u64>, cx: &App) -
         }))
 }
 
-/// Shows an explanation in the middle of a page without content.
-pub struct Placeholder {
-    icon: IconName,
-    title: SharedString,
-    explanation: Option<SharedString>,
-    detail: Option<AnyElement>,
-    actions: Vec<AnyElement>,
+/// Shows in the middle of a page that it has no content. The caller adds the buttons
+/// with [`empty_actions`].
+pub fn empty(icon: IconName, title: impl Into<SharedString>) -> Empty {
+    Empty::new().size_full().header(empty_header(icon, title))
 }
 
-impl Placeholder {
-    pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
-        Self {
-            icon,
-            title: title.into(),
-            explanation: None,
-            detail: None,
-            actions: Vec::new(),
-        }
-    }
+/// Explains in the middle of a page why the page is empty, or what the user can do.
+pub fn explained(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    explanation: impl Into<SharedString>,
+) -> Empty {
+    let explanation = EmptyDescription::new()
+        .text_size(BODY)
+        .child(explanation.into());
+    let header = empty_header(icon, title).description(explanation);
+    Empty::new().size_full().header(header)
+}
 
-    /// Explains why the page is empty, or what the user can do.
-    pub fn explanation(mut self, text: impl Into<SharedString>) -> Self {
-        self.explanation = Some(text.into());
-        self
-    }
+fn empty_header(icon: IconName, title: impl Into<SharedString>) -> EmptyHeader {
+    let title = title.into();
+    // The component gives the title no role, so VoiceOver would not know the heading.
+    let heading = div()
+        .id("empty-title")
+        .test_support()
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .child(title);
+    EmptyHeader::new()
+        .max_w(text_width(EXPLANATION_WIDTH))
+        .media(
+            EmptyMedia::new()
+                .with_variant(EmptyMediaVariant::Icon)
+                .child(Icon::new(icon)),
+        )
+        .title(EmptyTitle::new().text_size(TITLE).child(heading))
+}
 
-    /// Adds an element below the explanation.
-    pub fn detail(mut self, detail: impl IntoElement) -> Self {
-        self.detail = Some(detail.into_any_element());
-        self
-    }
-
-    /// Adds a button.
-    pub fn action(mut self, button: impl IntoElement) -> Self {
-        self.actions.push(button.into_any_element());
-        self
-    }
-
-    pub fn render(self, cx: &App) -> Div {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .child(
-                Icon::new(self.icon)
-                    .size_8()
-                    .text_color(cx.theme().muted_foreground.opacity(0.6)),
-            )
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id("placeholder-title")
-                            .test_support()
-                            .role(Role::Heading)
-                            .aria_label(self.title.clone())
-                            .text_size(TITLE)
-                            .font_semibold()
-                            .text_center()
-                            .child(self.title),
-                    )
-                    .children(self.explanation.map(|text| {
-                        div()
-                            .max_w(px(EXPLANATION_WIDTH))
-                            .text_size(BODY)
-                            .line_height(relative(1.5))
-                            .text_center()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(text)
-                    })),
-            )
-            .children(self.detail.map(|detail| {
-                div()
-                    .text_size(BODY)
-                    .text_color(cx.theme().muted_foreground)
-                    .child(detail)
-            }))
-            .when(!self.actions.is_empty(), |this| {
-                this.child(h_flex().gap_2().pt_1().children(self.actions))
-            })
-    }
+/// Returns the buttons and the other elements below the explanation of an empty page.
+pub fn empty_actions(content: impl IntoElement) -> EmptyContent {
+    EmptyContent::new()
+        .max_w(text_width(EXPLANATION_WIDTH))
+        .text_size(BODY)
+        .child(content)
 }
 
 /// Shows that a page reads its content.
@@ -260,70 +242,74 @@ pub fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
 /// Shows a text that a user reads as a whole.
 pub fn paragraph(text: impl Into<SharedString>) -> Div {
     div()
-        .max_w(px(READING_WIDTH))
+        .max_w(text_width(READING_WIDTH))
         .text_size(BODY)
         .line_height(relative(1.5))
         .child(text.into())
 }
 
-/// Returns the first line of a part that the user can open. The caller adds the
-/// other elements and the click handler.
-pub fn disclosure(id: impl Into<ElementId>, is_open: bool, cx: &App) -> Stateful<Div> {
-    let theme = cx.theme();
-    let (hover, active) = (theme.list_hover, theme.muted);
+/// Returns the button that opens and closes the content of a `Collapsible`. The button
+/// shows `content`. The caller adds the click handler.
+pub fn disclosure(
+    id: impl Into<ElementId>,
+    is_open: bool,
+    label: impl Into<SharedString>,
+    content: impl IntoElement,
+    cx: &App,
+) -> Button {
     let icon = if is_open {
         IconName::ChevronDown
     } else {
         IconName::ChevronRight
     };
-    h_flex()
-        .id(id)
-        .role(Role::Button)
-        .aria_expanded(is_open)
-        .focusable()
-        .tab_stop(true)
+    Button::new(id)
+        .ghost()
+        .small()
+        .h_auto()
         .w_full()
         .min_h_8()
-        .gap_2()
         .px_1()
-        .rounded(theme.radius)
-        .text_size(BODY)
-        .cursor_default()
-        .hover(|this| this.bg(hover))
-        .active(|this| this.bg(active))
-        .focus_visible(|this| this.bg(hover))
-        .child(quiet_icon(icon, cx).xsmall())
+        .aria_expanded(is_open)
+        .accessibility_label(label)
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_2()
+                .text_size(BODY)
+                .child(quiet_icon(icon, cx).xsmall().flex_none())
+                .child(content),
+        )
 }
 
-/// Shows names with their explanations in two columns.
-pub fn facts(
-    facts: impl IntoIterator<Item = (&'static str, SharedString)>,
-    cx: &App,
-) -> impl IntoElement {
-    let color = cx.theme().muted_foreground;
-    v_flex()
-        .gap_2()
-        .text_size(BODY)
-        .line_height(relative(1.5))
-        .children(facts.into_iter().map(|(name, text)| {
-            h_flex()
-                .items_start()
-                .gap_3()
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(FACT_NAME_WIDTH))
-                        .text_color(color)
-                        .child(name),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .max_w(px(READING_WIDTH))
-                        .child(text),
-                )
-        }))
+/// A name with its value.
+pub struct Fact {
+    name: &'static str,
+    value: AnyElement,
+}
+
+/// Returns a name with its value for [`facts`].
+pub fn fact(name: &'static str, value: impl IntoElement) -> Fact {
+    let value = value.into_any_element();
+    Fact { name, value }
+}
+
+/// Shows names with their values in two columns.
+pub fn facts(facts: impl IntoIterator<Item = Fact>) -> DescriptionList {
+    let list = DescriptionList::horizontal()
+        .large()
+        .columns(1)
+        .bordered(false)
+        .label_width(text_width(FACT_NAME_WIDTH));
+    let text_style = |element: Div| element.text_size(BODY).line_height(relative(1.45));
+    facts.into_iter().fold(list, |list, Fact { name, value }| {
+        let value = div().max_w(text_width(READING_WIDTH)).child(value);
+        list.item(
+            text_style(div()).pr_2().child(name).into_any_element(),
+            text_style(value).into_any_element(),
+            1,
+        )
+    })
 }
 
 /// Shows commands as in a terminal, with a button that copies them.
@@ -356,13 +342,62 @@ pub fn commands(id: impl Into<ElementId>, lines: &[String], cx: &App) -> Div {
                         .children(words)
                 })),
         )
+        .child(copy_button(id, text, "the command"))
+}
+
+/// Shows an important state. The text must also name the state.
+pub fn alert(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    variant: AlertVariant,
+    text: impl Into<SharedString>,
+) -> impl IntoElement + Styled {
+    let text = text.into();
+    let alert = Alert::new("alert", text.clone()).with_variant(variant);
+    alert_part(id, icon, text, alert)
+}
+
+/// Shows an important state with the details below its title.
+pub fn titled_alert(
+    id: &'static str,
+    icon: IconName,
+    variant: AlertVariant,
+    title: String,
+    lines: &[String],
+) -> impl IntoElement + Styled + use<> {
+    let label = format!("{title}. {}", lines.join(". "));
+    let alert = Alert::new("alert", lines.join("\n"))
+        .with_variant(variant)
+        .title(title);
+    alert_part(id, icon, label, alert)
+}
+
+fn alert_part(
+    id: impl Into<ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    alert: Alert,
+) -> impl IntoElement + Styled {
+    // The part has no role, so VoiceOver reads only the component inside. The label
+    // identifies the part in the tests.
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label)
+        .flex_none()
         .child(
-            icon_button(id, IconName::Copy, "Copy the command")
-                .on_click(move |_, window, cx| copy(text.clone(), "the command", window, cx)),
+            alert
+                .small()
+                .icon(Icon::new(icon))
+                .text_size(BODY)
+                .line_height(relative(1.5)),
         )
 }
 
-/// Shows an important state with its icon. The text must also name the state.
+/// Shows an important state with its buttons. The text must also name the state.
+///
+/// The component `Alert` accepts only a text as its content, so a message with buttons
+/// cannot use the component.
 pub fn banner(icon: IconName, color: Hsla, content: impl IntoElement, cx: &App) -> Div {
     h_flex()
         .flex_none()
@@ -498,10 +533,56 @@ pub fn icon_button(
         .tooltip(label)
 }
 
+/// Returns a tab that the user can close. The user sees `mark` before the name, and `marks`
+/// after the name.
+pub fn closing_tab(
+    name: impl Into<SharedString>,
+    mark: impl IntoElement,
+    marks: impl IntoIterator<Item = AnyElement>,
+    close: Button,
+) -> Tab {
+    // A press on the button must not move the focus to the tab.
+    let close = div()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(close.xsmall());
+    let name = name.into();
+    Tab::new()
+        .aria_label(name.clone())
+        .child(div().min_w_0().truncate().text_size(BODY).child(name))
+        .prefix(mark)
+        .suffix(h_flex().flex_none().gap_1p5().children(marks).child(close))
+}
+
+/// Returns a button that copies `text`, and confirms the copy.
+pub fn copy_button(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    name: &'static str,
+) -> impl IntoElement {
+    let text = text.into();
+    let label = format!("Copy {name}");
+    // After a click, the component ignores clicks for two seconds. A button at the same
+    // place with another text must not share the state.
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    div().id(("copy", hasher.finish())).flex_none().child(
+        Clipboard::new(id)
+            .small()
+            .value(text)
+            .tooltip(label.clone())
+            .accessibility_label(label)
+            .on_copied(move |_, window, cx| confirm_copy(name, window, cx)),
+    )
+}
+
 /// Copies a text, and confirms the copy.
 pub fn copy(text: impl Into<String>, name: &str, window: &mut Window, cx: &mut App) {
-    struct Copied;
     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
+    confirm_copy(name, window, cx);
+}
+
+fn confirm_copy(name: &str, window: &mut Window, cx: &mut App) {
+    struct Copied;
     window.push_notification(
         Notification::new()
             .id::<Copied>()

@@ -91,6 +91,11 @@ flowchart TD
 | `crates/wheelhouse/src/actions.rs` | The menus and the keyboard shortcuts |
 | `crates/wheelhouse/src/quit.rs` | Asks before the app quits, and waits for the end of `helm` |
 | `crates/wheelhouse/src/ui` | Draws the window |
+| `crates/wheelhouse/src/ui/elements.rs` | The small elements that several parts of the window share |
+| `crates/wheelhouse/src/ui/data_table.rs` | The common settings of the tables with objects and with Helm releases |
+| `crates/wheelhouse/src/ui/pages/list/rows.rs` | Draws the rows, the header, and the menu of a list of objects |
+| `crates/wheelhouse/src/ui/held_keys.rs` | Ignores the repeats of a key that the user still holds |
+| `crates/wheelhouse/src/ui/tests` | The tests of the window |
 | `crates/wheelhouse/src/testing` | The invented cluster for the tests and the images |
 | `script/bundle` | Creates and signs the app bundle |
 | `script/test-cluster` | Starts and stops a disposable cluster, and runs the tests that need the cluster |
@@ -124,10 +129,17 @@ The last rules apply to the texts and the code:
 - **No blocking call on the main thread:** The functions of `wheelhouse_core` with a `Control` parameter wait for the cluster. Call the functions on a background thread.
 - **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
 
+## Components and dependencies
+
+- **Components:** Build the window with the components of [GPUI Kit](https://gpui-kit.com). Create an own element only if GPUI Kit has no component with the function, and describe the reason in a comment.
+- **Versions:** Keep each crate at its latest version. The command `cargo update --dry-run --verbose` lists the crates with a newer version.
+- **Older versions:** If another crate needs an older version, write the reason above the entry in `Cargo.toml`.
+- **Unused crates:** Remove each crate and each feature that the code does not use.
+
 ## Sign the app with your own certificate
 
-By default, `script/bundle` creates an ad hoc signature.
-macOS cannot recognize two builds with an ad hoc signature as the same app.
+By default, `script/bundle` creates an ad hoc signature, so macOS cannot recognize two builds as the same app.
+
 A certificate from your own keychain gives your builds the same identity on your own Mac:
 
 1. Open **Keychain Access**, and select **Keychain Access** > **Certificate Assistant** > **Create a Certificate**.

@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use wheelhouse_insight::Health;
 
-use super::elements::{Placeholder, caption, code, icon_button, plain, scroll_area, state_shape};
+use super::elements::{caption, code, explained, icon_button, plain, scroll_area, state_shape};
 use crate::{
     assets::IconName,
     format,
@@ -140,12 +140,12 @@ impl Render for PortsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.forwards.read(cx).items();
         if items.is_empty() {
-            return Placeholder::new(IconName::Plug, "No forwarded ports")
-                .explanation(
-                    "Use “Forward a port…” in the details of a pod, a service, or a workload.",
-                )
-                .render(cx)
-                .into_any_element();
+            return explained(
+                IconName::Plug,
+                "No forwarded ports",
+                "Use “Forward a port…” in the details of a pod, a service, or a workload.",
+            )
+            .into_any_element();
         }
         let rows: Vec<_> = items
             .iter()

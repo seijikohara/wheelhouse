@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
+    Window,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        Disableable as _, Sizable as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Editor, EditorState},
@@ -31,7 +31,7 @@ use crate::{
             leave,
             review::{self, Question},
         },
-        elements::{banner, caption, plain},
+        elements::{alert, caption, plain},
     },
 };
 
@@ -215,15 +215,10 @@ impl Render for YamlView {
                 }
             });
         let problem = self.problem.clone().map(|problem| {
-            let red = cx.theme().red;
-            div()
-                .id("yaml-problem")
-                .test_support()
-                .role(Role::Note)
-                .aria_label(problem.clone())
+            let icon = IconName::OctagonAlert;
+            alert("yaml-problem", icon, AlertVariant::Error, problem)
                 .px_4()
                 .pb_2()
-                .child(banner(IconName::OctagonAlert, red, problem, cx))
         });
         v_flex().size_full().child(bar).children(problem).child(
             div().flex_1().min_h_0().text_size(CAPTION).child(

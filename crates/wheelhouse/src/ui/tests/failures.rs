@@ -391,7 +391,7 @@ fn a_context_with_another_server_needs_a_new_selection(cx: &mut TestAppContext) 
     // The list still shows the earlier server.
     app.click(("context", 0_usize));
     assert!(app.read(|model| model.api().is_none()));
-    let title = app.shown_in("placeholder-title");
+    let title = app.shown_in("empty-title");
     assert_eq!(title, "staging leads to another server");
     assert!(!app.has("connect"));
     app.click("select-context");
@@ -409,7 +409,7 @@ fn a_reconnect_to_another_server_needs_a_new_selection(cx: &mut TestAppContext) 
     app.engine.staging.interrupt_with(server_changed());
     app.wait(Duration::from_secs(2));
     assert!(app.read(|model| model.api().is_none()));
-    let title = app.shown_in("placeholder-title");
+    let title = app.shown_in("empty-title");
     assert_eq!(title, "staging leads to another server");
     app.engine.staging.restore();
     app.click("select-context");
@@ -478,7 +478,7 @@ fn a_comparison_needs_a_new_selection_for_another_server(cx: &mut TestAppContext
     app.show(Destination::Comparison(None));
     app.engine.move_context("production", NEW_SERVER);
     app.click("start-comparison");
-    let title = app.shown_in("placeholder-title");
+    let title = app.shown_in("empty-title");
     assert!(title.contains("production"), "{title}");
     // Nothing compares with the new server before the user selects it.
     assert!(!app.has("retry-comparison"));

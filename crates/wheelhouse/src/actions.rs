@@ -1,8 +1,8 @@
 //! Commands, key bindings, and menus.
 
 use gpui_kit::{
-    Action, App, ClickEvent, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType, Window, actions,
-    component::input,
+    Action, App, ClickEvent, KeyBinding, Menu, MenuItem, NoAction, OsAction, SystemMenuType,
+    Window, actions, component::input,
 };
 
 use crate::ui::held_keys;
@@ -86,26 +86,8 @@ actions!(
         ApplyManifest,
         /// Deletes the selected objects.
         Delete,
-        /// Moves the selection to the next row.
-        SelectNext,
-        /// Moves the selection to the previous row.
-        SelectPrevious,
         /// Performs the main command of the selected row.
         Confirm,
-        /// Extends the selection to the next row.
-        ExtendNext,
-        /// Extends the selection to the previous row.
-        ExtendPrevious,
-        /// Moves the selection by one page down.
-        PageDown,
-        /// Moves the selection by one page up.
-        PageUp,
-        /// Selects the first row.
-        SelectFirst,
-        /// Selects the last row.
-        SelectLast,
-        /// Selects all rows.
-        SelectAllRows,
         /// Ends a search, or closes the details.
         Dismiss,
         /// Selects the next match of the search.
@@ -116,6 +98,19 @@ actions!(
         CopyNames,
     ]
 );
+
+/// The keys of the table of GPUI Kit that its menu does not use.
+const TABLE_KEYS: [&str; 9] = [
+    "pageup",
+    "pagedown",
+    "shift-up",
+    "shift-down",
+    "shift-home",
+    "shift-end",
+    "shift-pageup",
+    "shift-pagedown",
+    "cmd-a",
+];
 
 /// Registers the commands that work without a window, the keys, and the menus.
 pub fn init(cx: &mut App) {
@@ -158,22 +153,23 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-k", ShowCommands, window),
     ]);
 
-    let list = Some(LIST_CONTEXT);
+    // A menu of a row is a part of the list. The keys must not change the selected objects
+    // while the menu of another row is open.
+    let list = format!("{LIST_CONTEXT} && !PopupMenu");
+    let list = Some(list.as_str());
     cx.bind_keys([
-        KeyBinding::new("down", SelectNext, list),
-        KeyBinding::new("up", SelectPrevious, list),
         KeyBinding::new("enter", Confirm, list),
-        KeyBinding::new("shift-down", ExtendNext, list),
-        KeyBinding::new("shift-up", ExtendPrevious, list),
-        KeyBinding::new("pagedown", PageDown, list),
-        KeyBinding::new("pageup", PageUp, list),
-        KeyBinding::new("home", SelectFirst, list),
-        KeyBinding::new("end", SelectLast, list),
-        KeyBinding::new("cmd-a", SelectAllRows, list),
         KeyBinding::new("cmd-c", CopyNames, list),
         KeyBinding::new("cmd-down", ShowObjectCommands, list),
         KeyBinding::new("cmd-backspace", Delete, list),
     ]);
+    // The menu does not use the keys of the table, so the keys would move the selection of the table.
+    let menu = format!("{LIST_CONTEXT} > PopupMenu");
+    cx.bind_keys(TABLE_KEYS.map(|key| KeyBinding::new(key, NoAction, Some(menu.as_str()))));
+    // GPUI Kit moves the selection with the other keys. Its table removes the selection with
+    // the Escape key, but the key ends the search or closes the details.
+    let table = format!("{LIST_CONTEXT} > DataTable");
+    cx.bind_keys([KeyBinding::new("escape", Dismiss, Some(table.as_str()))]);
     // The key does the same in the Terminal app.
     let terminal = Some(wheelhouse_terminal::KEY_CONTEXT);
     cx.bind_keys([KeyBinding::new(

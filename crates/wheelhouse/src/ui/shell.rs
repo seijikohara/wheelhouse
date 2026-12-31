@@ -1,12 +1,12 @@
 //! The window with the title bar, the open clusters, and the list of contexts.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc};
 
 use futures_util::future::join_all;
 use gpui_kit::{
     App, AppContext as _, Context as ViewContext, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render, Stateful,
-    Styled as _, Subscription, Task, WeakEntity, Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Pixels, Render,
+    ScrollHandle, Stateful, Styled as _, Subscription, Task, WeakEntity, Window,
     component::{ActiveTheme as _, WindowExt as _, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -19,6 +19,7 @@ use super::{
     contexts::ContextsPage,
     dialogs::{self, manifest::ManifestDialog, upgrade::UpgradeDialog},
     elements::plain,
+    held_keys,
     namespaces::NamespacePicker,
     notices,
 };
@@ -63,6 +64,10 @@ pub struct Shell {
     pub(super) tabs: Vec<Entity<ClusterView>>,
     /// The position of the visible cluster. `None` shows the list of contexts.
     pub(super) active: Option<usize>,
+    /// The part of the tabs that the window shows.
+    pub(super) tab_scroll: ScrollHandle,
+    /// The width of the visible part of the tabs in the latest drawing.
+    pub(super) tab_width: Cell<Pixels>,
     contexts: Entity<ContextsPage>,
     /// The open list of namespaces.
     pub(super) namespaces: Option<Entity<NamespacePicker>>,
@@ -111,6 +116,8 @@ impl Shell {
             files: Vec::new(),
             tabs: Vec::new(),
             active: None,
+            tab_scroll: ScrollHandle::new(),
+            tab_width: Cell::default(),
             contexts: cx.new(|cx| ContextsPage::new(shell, window, cx)),
             namespaces: None,
             manifest: None,
@@ -246,6 +253,7 @@ impl Shell {
         cx: &mut ViewContext<Self>,
     ) {
         self.active = Some(position).filter(|position| *position < self.tabs.len());
+        self.tab_scroll.scroll_to_item(position);
         self.namespaces = None;
         self.focus_content(window, cx);
         cx.notify();
@@ -589,7 +597,7 @@ impl Shell {
                 if this.active.is_none() {
                     this.read_contexts(window, cx);
                 }
-                this.update_cluster(cx, |cluster, cx| cluster.refresh(window, cx));
+                this.update_cluster(cx, ClusterView::refresh);
             }))
     }
 }
@@ -612,6 +620,7 @@ impl Render for Shell {
             .id("window")
             .key_context(WINDOW_CONTEXT)
             .track_focus(&self.focus)
+            .on_key_down(held_keys::press_popover_button)
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground);

@@ -1,11 +1,11 @@
 //! Asks for the chart and the values of a new revision of a Helm release.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, PathPromptOptions, Render, Role, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
+    Render, Styled as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         dialog::{DialogFooter, DialogId},
         h_flex,
@@ -29,7 +29,7 @@ use crate::{
     settings::Settings,
     theme::CAPTION,
     ui::{
-        elements::{banner, caption, paragraph, plain},
+        elements::{alert, caption, paragraph, plain},
         held_keys,
     },
 };
@@ -328,12 +328,8 @@ impl Render for UpgradeDialog {
         let is_checking = self.checking.is_some();
         let has_folder = self.has_folder(cx);
         let problem = self.problem.clone().map(|problem| {
-            div()
-                .id("upgrade-problem")
-                .test_support()
-                .role(Role::Note)
-                .aria_label(problem.clone())
-                .child(banner(IconName::OctagonAlert, cx.theme().red, problem, cx))
+            let icon = IconName::OctagonAlert;
+            alert("upgrade-problem", icon, AlertVariant::Error, problem)
         });
         let location = h_flex()
             .gap_2()

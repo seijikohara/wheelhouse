@@ -1,17 +1,19 @@
 //! The area at the bottom of the window that keeps logs, shells, and ports.
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
-    component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex},
-    div,
-    prelude::FluentBuilder as _,
-    px,
+    App, AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, Styled as _,
+    TestSupportExt as _, Window,
+    component::{
+        ActiveTheme as _, Icon, Sizable as _,
+        tab::{Tab, TabBar},
+        v_flex,
+    },
+    div, px,
 };
 
 use super::{
-    elements::icon_button,
+    elements::{closing_tab, icon_button},
     log_view::LogView,
     ports::PortsView,
     shell_view::{Program, ShellRequest, ShellView},
@@ -19,10 +21,8 @@ use super::{
 use crate::{
     assets::IconName,
     model::{ClusterModel, forwards::Forwards},
-    theme::BODY,
 };
 
-const TAB_HEIGHT: f32 = 28.;
 const WIDEST_TAB: f32 = 260.;
 
 /// Something that stays in the area while the user looks at other objects.
@@ -67,6 +67,8 @@ pub struct Dock {
     forwards: Entity<Forwards>,
     items: Vec<Item>,
     active: usize,
+    /// The part of the tabs that the window shows.
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<Hidden> for Dock {}
@@ -79,6 +81,7 @@ impl Dock {
             forwards,
             items: Vec::new(),
             active: 0,
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -93,6 +96,7 @@ impl Dock {
     fn add(&mut self, item: Item, cx: &mut Context<Self>) {
         self.items.push(item);
         self.active = self.items.len() - 1;
+        self.scroll.scroll_to_item(self.active);
         cx.notify();
     }
 
@@ -120,7 +124,10 @@ impl Dock {
             .iter()
             .position(|item| matches!(item, Item::Ports(_)));
         match known {
-            Some(position) => self.active = position,
+            Some(position) => {
+                self.active = position;
+                self.scroll.scroll_to_item(position);
+            }
             None => {
                 let forwards = self.forwards.clone();
                 let ports = cx.new(|cx| PortsView::new(forwards, cx));
@@ -174,53 +181,18 @@ impl Dock {
         cx.notify();
     }
 
-    fn render_tab(&self, position: usize, item: &Item, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let is_active = position == self.active;
+    fn render_tab(position: usize, item: &Item, cx: &mut Context<Self>) -> Tab {
         let title = item.title(cx);
-        let (hover, muted) = (theme.list_hover, theme.muted);
-        h_flex()
-            .id(("dock-tab", position))
-            .test_support()
-            .role(Role::Tab)
-            .aria_label(title.clone())
-            .aria_selected(is_active)
-            .focusable()
-            .tab_stop(true)
-            .flex_none()
-            .h(px(TAB_HEIGHT))
-            .max_w(px(WIDEST_TAB))
-            .gap_2()
-            .pl_2()
-            .pr_1()
-            .rounded(theme.radius)
-            .text_size(BODY)
-            .when(is_active, |this| this.bg(muted))
-            .when(!is_active, |this| {
-                this.text_color(theme.muted_foreground)
-                    .hover(|this| this.bg(hover))
-            })
-            .focus_visible(|this| this.bg(hover))
-            .child(Icon::new(item.icon()).small())
-            .child(div().min_w_0().truncate().child(title.clone()))
-            .child(
-                icon_button(
-                    ("close-dock-tab", position),
-                    IconName::X,
-                    format!("Close {title}"),
-                )
-                .xsmall()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.close(position, cx);
-                })),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.active = position;
-                this.focus(window, cx);
-                cx.notify();
-            }))
-            .into_any_element()
+        let close = icon_button(
+            ("close-dock-tab", position),
+            IconName::X,
+            format!("Close {title}"),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.close(position, cx);
+        }));
+        closing_tab(title, Icon::new(item.icon()).small(), None, close)
     }
 }
 
@@ -230,8 +202,22 @@ impl Render for Dock {
         let tabs: Vec<_> = items
             .iter()
             .enumerate()
-            .map(|(position, item)| self.render_tab(position, item, cx))
+            .map(|(position, item)| Self::render_tab(position, item, cx))
             .collect();
+        let hide = icon_button("hide-dock", IconName::ChevronDown, "Hide the area")
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Hidden)));
+        let bar = TabBar::new("dock-tabs")
+            .folder()
+            .max_width(px(WIDEST_TAB))
+            .track_scroll(&self.scroll)
+            .selected_index(self.active)
+            .children(tabs)
+            .suffix(div().px_1().child(hide))
+            .on_click(cx.listener(|this, position, window, cx| {
+                this.active = *position;
+                this.focus(window, cx);
+                cx.notify();
+            }));
         let content = match self.items.get(self.active) {
             Some(Item::Log(log)) => log.clone().into_any_element(),
             Some(Item::Shell(shell)) => shell.clone().into_any_element(),
@@ -243,29 +229,7 @@ impl Render for Dock {
             .test_support()
             .size_full()
             .bg(cx.theme().background)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .gap_1()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        h_flex()
-                            .id("dock-tabs")
-                            .role(Role::TabList)
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .overflow_x_scroll()
-                            .children(tabs),
-                    )
-                    .child(
-                        icon_button("hide-dock", IconName::ChevronDown, "Hide the area")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Hidden))),
-                    ),
-            )
+            .child(bar.flex_none())
             .child(div().flex_1().min_h_0().child(content))
     }
 }

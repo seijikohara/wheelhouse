@@ -46,7 +46,7 @@ percent-encoding = "2"
 raw-window-handle = "0.6"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
-serde-saphyr = "2"
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize", "serialize"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 tempfile = "3"
