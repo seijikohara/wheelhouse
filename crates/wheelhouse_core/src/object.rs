@@ -164,6 +164,11 @@ impl Object {
             .collect()
     }
 
+    /// Returns whether the cluster deletes the object.
+    pub fn is_ending(&self) -> bool {
+        self.json["metadata"]["deletionTimestamp"].is_string()
+    }
+
     /// Returns the objects that this object belongs to.
     pub fn owners(&self) -> Vec<Owner> {
         Owner::read_all(&self.json["metadata"])

@@ -14,6 +14,7 @@ use crate::{
     discovery::discover,
     error::missing,
     object::{Content, Object},
+    owners::{Notice, resolve_owners},
     request::{Call, FIELD_MANAGER, PatchKind},
     resource::{ObjectRef, Resource, ResourceType, find_type, split_api_version},
     rollout,
@@ -56,6 +57,10 @@ pub enum Change {
         /// Whether to take over the fields that other programs manage. Otherwise,
         /// such a field is a conflict.
         is_forced: bool,
+        /// Whether the objects take the place of deleted ones. The change then waits
+        /// for the end of a deletion, and has no references to owners that do not
+        /// exist. See [`ReviewedChange::notices`].
+        replaces_deleted: bool,
     },
     /// Changes an object as the user edited it. Only the edited fields change. If
     /// another program changed the same fields, the result is a conflict.
@@ -173,6 +178,7 @@ pub struct ReviewedChange {
     seen: Vec<Option<Object>>,
     effect: Vec<Changed>,
     pub(crate) check: Check,
+    pub(crate) notices: Vec<Notice>,
 }
 
 impl ReviewedChange {
@@ -182,10 +188,17 @@ impl ReviewedChange {
             seen,
             effect,
             check: Check::Accepted,
+            notices: Vec::new(),
         }
     }
 
-    /// Returns the change.
+    /// Returns what the user must know before the change.
+    pub fn notices(&self) -> &[Notice] {
+        &self.notices
+    }
+
+    /// Returns the change. The objects of [`Change::Apply`] can have fewer owners than
+    /// the ones of the preview.
     pub fn change(&self) -> &Change {
         &self.change
     }
@@ -257,12 +270,33 @@ async fn preview_one(
     default_namespace: &str,
     change: &Change,
 ) -> Result<ReviewedChange, Error> {
-    let outcomes = run(connection, default_namespace, change, None).await?;
+    let mut change = change.clone();
+    let mut notices = Vec::new();
+    if let Change::Apply {
+        objects,
+        replaces_deleted: true,
+        ..
+    } = &mut change
+    {
+        (*objects, notices) = resolve_owners(connection, objects, default_namespace).await?;
+    }
+    let outcomes = run(connection, default_namespace, &change, None).await?;
+    if matches!(change, Change::Apply { .. }) {
+        let ending = outcomes.iter().filter(|outcome| {
+            let before = outcome.changed.before.as_ref();
+            before.is_some_and(Object::is_ending)
+        });
+        notices.extend(ending.map(|outcome| Notice::Ending(outcome.changed.object.clone())));
+    }
     let outcomes = outcomes.into_iter();
     let (seen, effect) = outcomes
         .map(|outcome| (outcome.seen, outcome.changed))
         .unzip();
-    Ok(ReviewedChange::new(change.clone(), seen, effect))
+    let reviewed = ReviewedChange::new(change, seen, effect);
+    Ok(ReviewedChange {
+        notices,
+        ..reviewed
+    })
 }
 
 /// Returns the deletion of an object that the app read. Returns `None` for another
@@ -335,8 +369,13 @@ async fn run(
 ) -> Result<Vec<Outcome>, Error> {
     let changer = Changer { connection, seen };
     let outcome = match change {
-        Change::Apply { objects, is_forced } => {
-            return changer.apply(objects, *is_forced, default_namespace).await;
+        Change::Apply {
+            objects,
+            is_forced,
+            replaces_deleted,
+        } => {
+            let options = (*is_forced, *replaces_deleted);
+            return changer.apply(objects, options, default_namespace).await;
         }
         Change::Edit {
             object,
@@ -523,17 +562,19 @@ impl Changer<'_> {
         })
     }
 
+    /// Creates or changes the objects of a manifest. `options` are the ones of
+    /// [`Change::Apply`].
     async fn apply(
         &self,
         objects: &[Object],
-        is_forced: bool,
+        options: (bool, bool),
         default_namespace: &str,
     ) -> Result<Vec<Outcome>, Error> {
         let mut resources = discover(self.connection).await?;
         check_unique(&resources, objects, default_namespace)?;
         let apply = async |resources: &[Resource], index: usize, object: &Object| {
             let reference = reference_of(resources, object, default_namespace)?;
-            self.apply_one(index, &reference, object, is_forced).await
+            self.apply_one(index, &reference, object, options).await
         };
         if self.seen.is_none() {
             let resources = &resources;
@@ -590,7 +631,7 @@ impl Changer<'_> {
         index: usize,
         reference: &ObjectRef,
         object: &Object,
-        is_forced: bool,
+        (is_forced, replaces_deleted): (bool, bool),
     ) -> Result<Outcome, Error> {
         repeat(async || {
             let before = match self.connection.object(reference).await {
@@ -599,7 +640,8 @@ impl Changer<'_> {
                 Err(error) => return Err(error),
             };
             self.compare(index, reference, before.as_ref(), Same::Content)?;
-            if before.as_ref().is_some_and(is_ending) {
+            // The new content would disappear together with the old object.
+            if replaces_deleted && before.as_ref().is_some_and(Object::is_ending) {
                 return Err(Error::NotPossible(format!(
                     "The cluster still deletes the {} {:?}. Wait until it disappears, and \
                      review the change again",
@@ -937,11 +979,6 @@ fn copy_of(job: &Object) -> Result<Object, Error> {
         },
         "spec": spec,
     }))
-}
-
-/// Returns whether the cluster deletes an object. A change of the object has no use.
-fn is_ending(object: &Object) -> bool {
-    object.json()["metadata"]["deletionTimestamp"].is_string()
 }
 
 /// Describes the change of one value. `None` removes the value.

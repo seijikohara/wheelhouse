@@ -1,4 +1,5 @@
-//! The answers of the cluster to the check of a deletion or of a drain.
+//! The answers of the cluster to the check of a change, and what the user must know about
+//! the change.
 
 use gpui_kit::{
     AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Role,
@@ -7,7 +8,7 @@ use gpui_kit::{
     div,
     prelude::FluentBuilder as _,
 };
-use wheelhouse_core::{Check, ReviewedChange};
+use wheelhouse_core::{Check, Notice, Owner, ReviewedChange};
 
 use super::{
     Preview, Question, ReviewDialog,
@@ -113,24 +114,78 @@ impl ReviewDialog {
             return None;
         }
         let has_refusal = !answers.refused.is_empty();
-        let mut lines = lines.into_iter();
-        let label = lines.clone().collect::<Vec<_>>().join(". ");
-        let first = lines.next().unwrap_or_default();
-        let content = v_flex()
-            .id("review-checks")
-            .test_support()
-            .role(Role::Status)
-            .aria_label(label)
-            .gap_1()
-            .child(
-                div()
-                    .when(has_refusal, |this| this.font_medium())
-                    .child(first),
-            )
-            .children(lines);
-        let banner = banner(IconName::TriangleAlert, cx.theme().yellow, content, cx);
-        Some(banner.into_any_element())
+        Some(render_lines("review-checks", lines, has_refusal, cx))
     }
+
+    /// Shows what the user must know about a manifest that the cluster accepts.
+    pub(super) fn render_notices(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let Preview::Ready(reviewed) = &self.preview else {
+            return None;
+        };
+        let notices = reviewed.iter().flat_map(ReviewedChange::notices);
+        let mut lines: Vec<String> = notices.map(notice_text).collect();
+        let more = lines.len().saturating_sub(NAMES);
+        lines.truncate(NAMES);
+        lines.extend((more > 0).then(|| format!("and {more} more")));
+        (!lines.is_empty()).then(|| render_lines("review-notices", lines, false, cx))
+    }
+}
+
+/// Explains a notice, and its result for the user.
+fn notice_text(notice: &Notice) -> String {
+    let name = |owner: &Owner| format!("{} {}", owner.kind, owner.name);
+    match notice {
+        Notice::Ending(object) => format!(
+            "The cluster already deletes the {} {}. The change applies only until the object \
+             disappears",
+            object.resource.kind,
+            object.name()
+        ),
+        Notice::LostOwner { object, owner } => format!(
+            "{object}: The owner {} does not exist, so the new object has no reference to it",
+            name(owner)
+        ),
+        Notice::Controlled { object, owner } => format!(
+            "{object}: The {} can replace the deleted object itself. The cluster can then \
+             delete one of the two objects",
+            name(owner)
+        ),
+        Notice::UnknownOwner {
+            object,
+            owner,
+            error,
+        } => format!(
+            "{object}: Wheelhouse did not find out whether the owner {} exists. Without the \
+             owner, the cluster deletes the new object. {}",
+            name(owner),
+            explain(error)
+        ),
+    }
+}
+
+/// Shows some lines in a warning. The first one can be a title.
+fn render_lines(
+    id: &'static str,
+    lines: Vec<String>,
+    has_title: bool,
+    cx: &Context<ReviewDialog>,
+) -> AnyElement {
+    let label = lines.join(". ");
+    let mut lines = lines.into_iter();
+    let first = lines.next().unwrap_or_default();
+    let content = v_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Status)
+        .aria_label(label)
+        .gap_1()
+        .child(
+            div()
+                .when(has_title, |this| this.font_medium())
+                .child(first),
+        )
+        .children(lines);
+    banner(IconName::TriangleAlert, cx.theme().yellow, content, cx).into_any_element()
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ pub struct ManifestDialog {
     editor: Entity<EditorState>,
     /// The text of the latest file. The user can read it again at any time.
     file: SharedString,
-    /// The deleted objects whose values the text hides.
+    /// The deleted objects that the text creates again. The text hides their values.
     originals: Vec<Object>,
     problem: Option<String>,
     dialog: Option<DialogId>,
@@ -216,6 +216,7 @@ impl ManifestDialog {
                 let question = Question::Apply {
                     objects,
                     is_forced: false,
+                    replaces_deleted: !this.read(cx).originals.is_empty(),
                 };
                 // The text stays under the review until the cluster accepted it.
                 let this = this.clone();

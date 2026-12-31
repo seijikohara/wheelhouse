@@ -10,6 +10,11 @@ type Find<'a> = dyn Fn(&ObjectRef) -> Result<Object, Error> + 'a;
 /// Returns the short name of a change for the list of calls.
 pub fn describe(change: &Change) -> String {
     match change {
+        Change::Apply {
+            objects,
+            replaces_deleted: true,
+            ..
+        } => format!("create {} objects again", objects.len()),
         Change::Apply { objects, .. } => format!("apply {} objects", objects.len()),
         Change::Edit { object, .. } => format!("edit {}", object.label()),
         Change::Delete { object, .. } => format!("delete {}", object.label()),

@@ -421,6 +421,9 @@ The text then also contains the objects whose result is unknown.
 - **Removed fields:** The text does not contain the fields that the cluster added, such as `uid`, `resourceVersion`, `status`, and the address of a Service.
 - **Lost content:** The new object starts without the data and the state of the deleted one. A new namespace is empty, and a new PersistentVolumeClaim has no files.
 - **Owned objects:** The text contains only the objects that you selected. A Deployment creates its pods again.
+- **Lost owners:** If the owner of an object does not exist, the new object has no reference to the owner. The review names the owner.
+- **Controllers:** If a controller such as a ReplicaSet owns the object, the controller can replace the object itself. The cluster can then delete one of the two objects, and the review warns you.
+- **Unreadable owners:** If Wheelhouse cannot read the owner, the reference stays, and the review shows the reason. Without the owner, the cluster deletes the new object.
 - **Secrets:** The text **(hidden)** stands for each value. Wheelhouse keeps the values in memory until you close the dialog, and fills them in when you review the changes. Keep the name, the namespace, and the keys. For a renamed key, enter the value again.
 - **Unfinished deletion:** The cluster can need some time to delete an object. Until then, the review reports that the cluster still deletes it.
 
@@ -446,6 +449,8 @@ If you rename a key, enter its value again. Wheelhouse fills in a hidden value o
 
 The text can contain each object only once.
 Your text stays open until the cluster accepts it. To edit it again, click **Cancel** in the review.
+
+If the cluster already deletes an object, the review shows a warning. You can still apply the text, for example to remove a finalizer.
 
 If another program manages a field, the cluster reports a conflict.
 To replace the value anyway, turn on **Take over the fields that other programs manage**.

@@ -605,6 +605,7 @@ impl Render for ReviewDialog {
             .children(failure)
             .children(rejection)
             .children(self.render_checks(cx))
+            .children(self.render_notices(cx))
             .children(self.diff.as_ref().map(|diff| diff.render(cx)))
             .children(checking)
             .children(lines)

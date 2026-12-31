@@ -53,6 +53,8 @@ pub enum Question {
     Apply {
         objects: Vec<Object>,
         is_forced: bool,
+        /// Whether the objects take the place of deleted ones.
+        replaces_deleted: bool,
     },
 }
 
@@ -312,8 +314,17 @@ impl Question {
                 let key = key.trim();
                 is_key(key).then(|| proposals.set_key(object, key, &value.read(cx).value()))
             }
-            Self::Apply { objects, is_forced } => {
-                Some(proposals.apply(objects.clone(), *is_forced))
+            Self::Apply {
+                objects,
+                is_forced,
+                replaces_deleted,
+            } => {
+                let objects = objects.clone();
+                Some(if *replaces_deleted {
+                    proposals.create_again(objects, *is_forced)
+                } else {
+                    proposals.apply(objects, *is_forced)
+                })
             }
         }
     }

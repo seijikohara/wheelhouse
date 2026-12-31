@@ -585,6 +585,15 @@ impl<'a> Proposals<'a> {
 
     /// Creates or changes the objects of a manifest.
     pub fn apply(&self, objects: Vec<Object>, is_forced: bool) -> Proposal {
+        self.manifest(objects, is_forced, false)
+    }
+
+    /// Creates deleted objects again. Their earlier owners can be deleted, too.
+    pub fn create_again(&self, objects: Vec<Object>, is_forced: bool) -> Proposal {
+        self.manifest(objects, is_forced, true)
+    }
+
+    fn manifest(&self, objects: Vec<Object>, is_forced: bool, replaces_deleted: bool) -> Proposal {
         let count = format::count(objects.len(), "object");
         let explanation = if is_forced {
             "The change also takes over the fields that other programs manage. A program that \
@@ -604,7 +613,11 @@ impl<'a> Proposals<'a> {
                 format!("Apply {count}?"),
                 "Apply",
                 explanation.to_owned(),
-                Change::Apply { objects, is_forced },
+                Change::Apply {
+                    objects,
+                    is_forced,
+                    replaces_deleted,
+                },
                 format!("Applied {count}"),
             )
         }

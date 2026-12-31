@@ -60,6 +60,7 @@ mod lines;
 mod logs;
 mod object;
 mod oidc;
+mod owners;
 mod pods;
 mod process;
 mod protection;
@@ -92,6 +93,7 @@ pub use helm::{
 pub use kubeconfig::{Context, KubeconfigSource};
 pub use logs::{LogLine, LogQuery, LogSource, LogUpdate};
 pub use object::{Content, Object};
+pub use owners::Notice;
 pub use relations::{Event, Relative, Relatives};
 pub use resource::{ObjectKey, ObjectRef, Owner, Resource, ResourceType, Section};
 pub use rollout::Revision;

@@ -9,7 +9,7 @@ use gpui_kit::{
     VisualTestContext, base::Root, point, px, size, test::TestWindowExt as _,
 };
 use wheelhouse_core::{
-    Context as ClusterContext, Error, Namespaces, Object, ObjectRef, ResourceType,
+    Context as ClusterContext, Error, Namespaces, Notice, Object, ObjectRef, Owner, ResourceType,
 };
 use wheelhouse_insight::Side;
 
@@ -1631,10 +1631,43 @@ fn a_deleted_object_can_be_created_again(cx: &mut TestAppContext) {
             .json("ConfigMap", "api-settings")
             .is_none()
     );
+    let owner = |name: &str| Owner {
+        api_version: "apps/v1".to_owned(),
+        kind: "ReplicaSet".to_owned(),
+        name: name.to_owned(),
+        uid: name.to_owned(),
+        is_controller: true,
+    };
+    let staging = app.engine.staging.clone();
+    staging.add_notice(Notice::LostOwner {
+        object: "api-settings".to_owned(),
+        owner: owner("old"),
+    });
+    staging.add_notice(Notice::Controlled {
+        object: "api-credentials".to_owned(),
+        owner: owner("api"),
+    });
+    staging.add_notice(Notice::UnknownOwner {
+        object: "api-credentials".to_owned(),
+        owner: owner("other"),
+        error: Error::Forbidden("replicasets is forbidden".to_owned()),
+    });
+    staging.forget_calls();
     app.click("review-manifest");
     app.wait(Duration::from_secs(1));
+    let notices = app.shown_in("review-notices");
+    for text in [
+        "api-settings: The owner ReplicaSet old does not exist",
+        "The ReplicaSet api can replace the deleted object itself",
+        "whether the owner ReplicaSet other exists",
+        "replicasets is forbidden",
+    ] {
+        assert!(notices.contains(text), "{notices}");
+    }
     app.click("perform");
     app.wait(Duration::from_secs(1));
+    assert_eq!(staging.previews(), ["create 2 objects again"]);
+    assert_eq!(app.calls(), ["create 2 objects again"]);
     for ((kind, name), before) in names.into_iter().zip(before) {
         assert_eq!(app.json(kind, name)["data"], before["data"], "{name}");
     }
@@ -1650,6 +1683,26 @@ fn a_hidden_value_does_not_reach_the_cluster(cx: &mut TestAppContext) {
     assert!(!app.has("perform"));
     let problem = app.shown_in("manifest-problem");
     assert!(problem.contains("a hidden value"), "{problem}");
+}
+
+#[gpui_kit::test]
+fn an_object_can_change_while_the_cluster_deletes_it(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let staging = app.engine.staging.clone();
+    staging.add_notice(Notice::Ending(app.object("ConfigMap", "api-settings")));
+    app.open_manifest();
+    app.input(EDITED);
+    app.click("review-manifest");
+    app.wait(Duration::from_secs(1));
+    let notices = app.shown_in("review-notices");
+    assert!(
+        notices.contains("already deletes the ConfigMap api-settings"),
+        "{notices}"
+    );
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls(), ["apply 1 objects"]);
 }
 
 #[gpui_kit::test]

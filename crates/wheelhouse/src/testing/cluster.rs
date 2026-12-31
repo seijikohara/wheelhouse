@@ -13,8 +13,8 @@ use serde_json::Value;
 use wheelhouse_core::{
     Action, Amounts, Change, Changed, Check, ClusterVersion, Control, DebugOptions, DrainOptions,
     DrainPlan, DrainPod, DrainProgress, Error, Event, ForwardStatus, LogQuery, LogUpdate,
-    Measurement, Namespaces, Object, ObjectKey, ObjectRef, PermissionRule, Permissions, Query,
-    Release, ReleaseContent, ReleaseStore, ReleaseUpgrade, Releases, Resource, ResourceType,
+    Measurement, Namespaces, Notice, Object, ObjectKey, ObjectRef, PermissionRule, Permissions,
+    Query, Release, ReleaseContent, ReleaseStore, ReleaseUpgrade, Releases, Resource, ResourceType,
     ReviewedChange, ReviewedUpgrade, Revision, Row, Section, ShellEvent, ShellOptions, Update,
     WatchState, WindowSize,
 };
@@ -55,6 +55,8 @@ struct State {
     failures: HashMap<String, Error>,
     /// The answers to the checks of a deletion or of an eviction by the name of the object.
     checks: HashMap<String, Check>,
+    /// What the user must know about the next manifests.
+    notices: Vec<Notice>,
     /// The number of the measurements of pods and of nodes.
     measurements: (usize, usize),
     /// The reason why no watch receives objects.
@@ -168,6 +170,11 @@ impl InventedCluster {
         lock(&self.state).checks.insert(name.to_owned(), check);
     }
 
+    /// Selects what the user must know about the next manifests.
+    pub fn add_notice(&self, notice: Notice) {
+        lock(&self.state).notices.push(notice);
+    }
+
     /// Gives each pod files that a drain deletes.
     pub fn add_local_data(&self) {
         lock(&self.state).has_local_data = true;
@@ -269,8 +276,13 @@ impl InventedCluster {
         }
         let effect = changes::apply(change, &|reference| self.find(reference))?;
         let reviewed = ReviewedChange::invented(change.clone(), effect);
-        let Change::Delete { object, .. } = change else {
-            return Ok(reviewed);
+        let object = match change {
+            Change::Delete { object, .. } => object,
+            Change::Apply { .. } => {
+                let notices = lock(&self.state).notices.clone();
+                return Ok(reviewed.with_invented_notices(notices));
+            }
+            _ => return Ok(reviewed),
         };
         let check = lock(&self.state).checks.get(object.name()).cloned();
         Ok(reviewed.with_invented_check(check.unwrap_or_default()))

@@ -35,6 +35,7 @@ fn apply(yaml: &str, is_forced: bool) -> Change {
     Change::Apply {
         objects: Object::parse_manifest(yaml).unwrap(),
         is_forced,
+        replaces_deleted: false,
     }
 }
 
@@ -887,6 +888,7 @@ fn a_deleted_object_can_come_back_from_its_definition() {
         let change = Change::Apply {
             objects: vec![before.definition().unwrap()],
             is_forced: false,
+            replaces_deleted: true,
         };
         let created = perform(&cluster, &change);
         assert_eq!(created.before, None, "{kind}");
@@ -898,7 +900,7 @@ fn a_deleted_object_can_come_back_from_its_definition() {
 
 #[test]
 #[ignore = "needs a disposable cluster"]
-fn an_object_does_not_change_during_its_deletion() {
+fn an_object_cannot_come_back_during_its_deletion() {
     let test = TestCluster::new("ending");
     let cluster = test.connect();
     let map = |finalizers: &str| {
@@ -910,9 +912,17 @@ fn an_object_does_not_change_during_its_deletion() {
     };
     test.apply(&map("example.com/keep"));
     test.kubectl(&["delete", "configmap", "settings", "--wait=false"]);
-    let error = try_perform(&cluster, &apply(&map(""), false)).unwrap_err();
+    let again = Change::Apply {
+        objects: Object::parse_manifest(&map("")).unwrap(),
+        is_forced: false,
+        replaces_deleted: true,
+    };
+    let error = try_perform(&cluster, &again).unwrap_err();
     assert!(error.to_string().contains("still deletes"), "{error}");
+    // Another change can be the one that lets the deletion end.
+    let text = map("example.com/keep") + "data: {step: done}\n";
+    try_perform(&cluster, &apply(&text, true)).unwrap();
     let patch = r#"--patch={"metadata":{"finalizers":null}}"#;
     test.kubectl(&["patch", "configmap", "settings", "--type=merge", patch]);
-    try_perform(&cluster, &apply(&map(""), false)).unwrap();
+    try_perform(&cluster, &again).unwrap();
 }
