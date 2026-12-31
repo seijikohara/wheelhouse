@@ -5,7 +5,7 @@ use std::{ops::Range, rc::Rc, time::Instant};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, Div,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Role,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, canvas,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, h_flex, menu::ContextMenuExt as _, scroll::Scrollbar,
         tooltip::Tooltip, v_flex,
@@ -24,7 +24,7 @@ use crate::{
     assets::IconName,
     theme::{BODY, CAPTION, health_color},
     ui::{
-        elements::{load_bar, state_shape},
+        elements::{load_bar, measure_width, state_shape},
         object_commands,
     },
 };
@@ -62,26 +62,15 @@ impl ListPage {
             self.columns.clone()
         };
         let columns: Rc<[ListColumn]> = columns.into();
-        let list = cx.entity();
-        // The columns depend on the width, which is known only after the layout.
-        let measure = canvas(
-            move |bounds, _, cx| {
-                let width = bounds.size.width;
-                if list.read(cx).width != width {
-                    cx.defer(move |cx| {
-                        list.update(cx, |list, cx| {
-                            list.width = width;
-                            cx.notify();
-                        });
-                    });
-                }
-            },
-            |_, (), _, _| {},
+        let measure = measure_width(
+            cx.entity(),
+            |list| list.width,
+            |list, width| list.width = width,
         );
         v_flex()
             .relative()
             .size_full()
-            .child(measure.absolute().inset_0())
+            .child(measure)
             .child(self.render_header(&columns, cx))
             .child(
                 div()

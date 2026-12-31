@@ -583,6 +583,7 @@ impl Render for ReleaseDetails {
         let content = self.render_content(cx);
         v_flex()
             .id("release-details")
+            .test_support()
             .size_full()
             .bg(cx.theme().background)
             .child(self.render_header(cx))

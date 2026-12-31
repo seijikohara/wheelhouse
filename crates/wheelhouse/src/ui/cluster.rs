@@ -12,7 +12,7 @@ use gpui_kit::{
         resizable::{h_resizable, resizable_panel, v_resizable},
         v_flex,
     },
-    div, px,
+    div, px, size,
 };
 use wheelhouse_core::{Context as ClusterContext, Error, ObjectRef};
 
@@ -21,7 +21,7 @@ use super::{
     details::{DetailsEvent, DetailsPanel},
     dialogs::{self, leave},
     dock::{Dock, Hidden},
-    elements::{NO_VERIFICATION, Placeholder, banner, commands, plain, reading},
+    elements::{NO_VERIFICATION, Placeholder, banner, commands, plain, reading, size_beside},
     log_view::LogView,
     pages::{
         attention::AttentionPage,
@@ -29,7 +29,7 @@ use super::{
         list::{ListEvent, ListPage},
         releases::ReleasesPage,
     },
-    sidebar::{Place, Sidebar},
+    sidebar::{self, Place, Sidebar},
 };
 #[cfg(test)]
 use crate::model::comparison::Comparison;
@@ -607,7 +607,14 @@ impl ClusterView {
 
     /// Shows the details and the area at the bottom around a page. Without a connection,
     /// the shells and the changed YAML stay on the screen.
-    fn render_content(&self, page: AnyElement, is_connected: bool, cx: &App) -> impl IntoElement {
+    fn render_content(
+        &self,
+        page: AnyElement,
+        is_connected: bool,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement {
+        let space = window.viewport_size() - size(sidebar::WIDTH, theme::TITLE_BAR_HEIGHT);
         let details = self.details.clone();
         let details = details.filter(|_| is_connected || self.has_changes(cx));
         let columns = h_resizable("columns")
@@ -619,7 +626,7 @@ impl ClusterView {
             .children(details.map(|details| {
                 resizable_panel()
                     .size(px(DETAILS_WIDTH))
-                    .size_range(px(DETAILS_WIDTHS.0)..px(DETAILS_WIDTHS.1))
+                    .size_range(size_beside(DETAILS_WIDTHS, PAGE_WIDTH, space.width))
                     .flex_none()
                     .child(details)
             }));
@@ -632,7 +639,7 @@ impl ClusterView {
             .children(self.has_dock.then(|| {
                 resizable_panel()
                     .size(px(DOCK_HEIGHT))
-                    .size_range(px(DOCK_HEIGHTS.0)..px(DOCK_HEIGHTS.1))
+                    .size_range(size_beside(DOCK_HEIGHTS, PAGE_HEIGHT, space.height))
                     .flex_none()
                     .child(
                         div()
@@ -768,7 +775,7 @@ fn sign_in_again(error: &Error, context: &ClusterContext) -> Option<&'static str
 }
 
 impl Render for ClusterView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_connected = self.model.read(cx).api().is_some();
         let page = if is_connected {
             self.render_page()
@@ -782,6 +789,7 @@ impl Render for ClusterView {
             .child(div().flex_1().min_w_0().h_full().child(self.render_content(
                 page,
                 is_connected,
+                window,
                 cx,
             )));
         div().track_focus(&self.focus).size_full().child(content)

@@ -35,7 +35,7 @@ use wheelhouse::{
     theme,
     ui::Shell,
 };
-use wheelhouse_core::{Check, Control, Error, ObjectRef, RemainingPod};
+use wheelhouse_core::{Check, Control, Error, Namespaces, ObjectRef, RemainingPod};
 
 const WINDOW: Size<Pixels> = size(px(1_440.), px(900.));
 /// The home folder of the user of the invented clusters. It does not exist on this Mac.
@@ -362,6 +362,26 @@ const OTHER: &[(&str, Act)] = &[
             scene.wait(Duration::from_secs(1));
         }
         scene.click(("stop-port", 0_usize))
+    }),
+    ("other-events", |scene| {
+        scene.open("staging")?;
+        scene.show(Destination::Kind(resource("Event")))?;
+        scene.press("home")
+    }),
+    ("other-pod-events", |scene| {
+        scene.open("staging")?;
+        scene.press("cmd-2")?;
+        scene.show(Destination::Object(pod("api")?, DetailTab::Events))
+    }),
+    ("other-all-namespaces", |scene| {
+        scene.open("staging")?;
+        scene.model(|model, cx| model.set_namespaces(Namespaces::All, cx))?;
+        scene.press("cmd-3 down")
+    }),
+    ("other-releases-everywhere", |scene| {
+        scene.open("staging")?;
+        scene.model(|model, cx| model.set_namespaces(Namespaces::All, cx))?;
+        scene.press("cmd-6 down")
     }),
     ("other-node", |scene| {
         scene.open("staging")?;
