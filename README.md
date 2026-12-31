@@ -34,13 +34,14 @@ A wheelhouse is the room from which a crew steers a ship. Kubernetes is the Gree
 
 ## Install
 
-You need a Mac with Apple silicon and macOS 14 or later.
-Wheelhouse does not support Macs with an Intel processor.
-Development and tests use macOS 26 on an Apple M2 Pro. Earlier versions are untested.
+| Requirement | Value |
+| --- | --- |
+| Mac | Apple silicon. Wheelhouse does not support an Intel processor. |
+| macOS | 14 or later. Development and tests use macOS 26, and earlier versions are untested. |
 
 ### Install with Homebrew
 
-1. Run this command:
+1. Run the command:
 
    ```sh
    brew install --cask seijikohara/tap/wheelhouse
@@ -48,56 +49,63 @@ Development and tests use macOS 26 on an Apple M2 Pro. Earlier versions are unte
 
 2. [Approve the app](#approve-the-app).
 
-To update the app, run `brew upgrade --cask wheelhouse`.
-The cask contains a new release within one day.
+| Task | Command |
+| --- | --- |
+| Update the app | `brew upgrade --cask wheelhouse` |
+| Remove the app | `brew uninstall --cask wheelhouse` |
+| Remove the app and your settings | `brew uninstall --zap --cask wheelhouse` |
+| Install the nightly build | `brew install --cask seijikohara/tap/wheelhouse@nightly` |
+| Update the nightly build | `brew upgrade --cask wheelhouse@nightly` |
 
-To remove the app, run `brew uninstall --cask wheelhouse`.
-With the option `--zap`, Homebrew also removes your settings.
-
-For the nightly build, use the cask `seijikohara/tap/wheelhouse@nightly` instead.
-It contains the latest commit of the `develop` branch.
-A nightly build has no version for Homebrew, so `brew upgrade` skips it unless you name the cask.
-You can install only one of the two casks.
+- **Release:** The cask contains a new release within one day.
+- **Nightly build:** The build contains the latest commit of the `develop` branch. `brew upgrade` skips the build unless you name the cask, because the build has no version.
+- **One cask:** You can install only one of the two casks at the same time.
 
 ### Install without Homebrew
 
-1. Download one of these builds:
+1. Download a build:
 
    | Build | Content | Download |
    | --- | --- | --- |
    | Release | The latest release, from the `main` branch | [`Wheelhouse-arm64.zip`](https://github.com/seijikohara/wheelhouse/releases/latest/download/Wheelhouse-arm64.zip) |
    | Nightly | The latest commit of the `develop` branch | [`Wheelhouse-nightly-arm64.zip`](https://github.com/seijikohara/wheelhouse/releases/download/nightly/Wheelhouse-nightly-arm64.zip) |
 
-2. Open the archive, and move **Wheelhouse** to the **Applications** folder.
-3. [Approve the app](#approve-the-app).
+2. Open the archive.
+3. Move **Wheelhouse** to the **Applications** folder.
+4. [Approve the app](#approve-the-app).
 
-To update the app, repeat these steps. Wheelhouse does not update itself.
+> [!NOTE]
+> Wheelhouse does not update itself. To update the app, repeat the steps.
 
 ### Approve the app
 
-Apple has not notarized Wheelhouse, so macOS blocks the first start.
-Notarization needs a paid Apple Developer account, which this project does not have.
-Approve the app only if you trust this repository:
+macOS blocks the first start of Wheelhouse, because Apple has not notarized the app.
 
-1. Open **Wheelhouse**. In the warning, select **Done**, not **Move to Trash**.
-2. Open **System Settings**, and select **Privacy & Security**.
-3. Scroll down to **Security**, and select **Open Anyway** next to the message about Wheelhouse. The button disappears about one hour after step 1.
-4. Enter your login password.
+- **Reason:** The notarization needs a paid Apple Developer account, which the project does not have.
+- **Repetition:** macOS asks again after each update, because macOS cannot recognize two builds as the same app.
 
-macOS asks again after each update, because it cannot recognize two builds as the same app.
-[Apple describes these steps](https://support.apple.com/en-us/102445) in more detail.
+> [!IMPORTANT]
+> Approve the app only if you trust the repository.
+
+1. Open **Wheelhouse**. macOS shows a warning.
+2. In the warning, select **Done**, not **Move to Trash**.
+3. Open **System Settings** > **Privacy & Security**.
+4. Under **Security**, select **Open Anyway** next to the message about Wheelhouse. The button disappears about one hour after step 1.
+5. Enter your login password.
+
+Apple describes the steps in [Safely open apps on your Mac](https://support.apple.com/en-us/102445).
 
 ### Verify the download
 
 GitHub signs a record of the origin of each build.
-To make sure that this repository produced your download, run this command before you open the archive:
+Before you open the archive, run the command to make sure that the repository produced your download:
 
 ```sh
 gh attestation verify Wheelhouse-arm64.zip --repo seijikohara/wheelhouse
 ```
 
-For the nightly build, use the name of its archive.
-If the command reports an error, delete the archive and download it again.
+- **Nightly build:** Use the name of the nightly archive, `Wheelhouse-nightly-arm64.zip`.
+- **Error:** If the command reports an error, delete the archive, and download the archive again.
 
 ## First steps
 
@@ -207,5 +215,5 @@ Wheelhouse is an independent project. It contains no code from these products.
 
 ## License
 
-Wheelhouse uses the [MIT license](LICENSE).
-The app bundle contains the licenses of all dependencies in `Contents/Resources/ThirdPartyLicenses.txt`.
+- **Wheelhouse:** [MIT license](LICENSE)
+- **Dependencies:** The app contains the licenses in `Contents/Resources/ThirdPartyLicenses.txt`.
