@@ -110,7 +110,8 @@ impl IdToken {
 }
 
 /// The settings of a user in the kubeconfig. The type has no debug output.
-struct Settings {
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Settings {
     issuer: String,
     client: String,
     client_secret: String,
@@ -176,20 +177,27 @@ impl OidcUser {
         })
     }
 
+    /// Reads the present settings of the user. Another program can write new tokens to the
+    /// kubeconfig.
+    pub async fn settings(&self) -> Result<Settings, Error> {
+        let config = self.context.read_config().await?;
+        Settings::of(&config.auth_info).ok_or_else(|| Error::Context {
+            context: self.context.name.clone(),
+            message: "the user has another kind of authentication. Select the context again"
+                .to_owned(),
+        })
+    }
+}
+
+impl Settings {
     /// Returns a token that lasts at least for a time, and renews it before if necessary.
     /// The provider decides the life of a new token, so it can be shorter.
     ///
     /// All connections of the user share the tokens until the kubeconfig contains another
     /// refresh token.
-    pub async fn token(&self, time: SignedDuration) -> Result<IdToken, Error> {
-        let config = self.context.read_config().await?;
-        let settings = Settings::of(&config.auth_info).ok_or_else(|| Error::Context {
-            context: self.context.name.clone(),
-            message: "the user has another kind of authentication. Select the context again"
-                .to_owned(),
-        })?;
-        let known = settings.id_token()?;
-        let Some(key) = settings.key() else {
+    pub async fn token(self, time: SignedDuration) -> Result<IdToken, Error> {
+        let known = self.id_token()?;
+        let Some(key) = self.key() else {
             // Nothing can replace the token, so its rest must be sufficient.
             return match known {
                 Some(token) if token.lasts(SignedDuration::ZERO) => Ok(token),
@@ -201,7 +209,7 @@ impl OidcUser {
                 ))),
             };
         };
-        Session::of(key).token(settings, known, time).await
+        Session::of(key).token(self, known, time).await
     }
 }
 
@@ -675,5 +683,34 @@ mod tests {
         // The next request does not wait for the provider again.
         assert_eq!(read(&cluster, &server), Err(error));
         assert_eq!(provider.requests(), 2);
+    }
+
+    #[test]
+    fn a_new_kubeconfig_ends_the_pause_after_a_failure() {
+        let Some(folder) = certificates("a_new_kubeconfig_ends_the_pause_after_a_failure") else {
+            return;
+        };
+        let provider = start_provider(&folder, 1);
+        let server = start_server();
+        let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        write_context(
+            server.folder.path(),
+            &server.address,
+            &user(&provider, "used"),
+        );
+        cluster.reconnect();
+        let error = read(&cluster, &server).unwrap_err();
+        assert!(matches!(error, Error::Authentication { .. }), "{error:?}");
+        let count = provider.requests();
+        assert_eq!(read(&cluster, &server), Err(error));
+        assert_eq!(provider.requests(), count);
+
+        // The user signed in with another program.
+        write_context(
+            server.folder.path(),
+            &server.address,
+            &user(&provider, "refresh-2"),
+        );
+        assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
     }
 }

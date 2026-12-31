@@ -1,6 +1,9 @@
 //! Sends requests to one API server.
 
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicU32, Ordering},
+    time::Duration,
+};
 
 use http::{HeaderValue, Response, StatusCode, header};
 use http_body_util::BodyExt as _;
@@ -36,7 +39,7 @@ use crate::{
     control::record_change,
     credentials::{CredentialProgram, EXPIRY_MARGIN, is_expiring},
     object::Object,
-    oidc::{self, IdToken, OidcUser},
+    oidc::{self, IdToken, OidcUser, Settings},
     protection::Protection,
     request::Call,
     resource::ObjectRef,
@@ -72,6 +75,9 @@ pub(crate) struct Connection {
     oidc: Option<OidcUser>,
     pub protection: Protection,
     state: Mutex<State>,
+    /// The number of failed sign-ins since the last successful request. A successful sign-in
+    /// is not sufficient, because the API server can reject its token.
+    failures: AtomicU32,
     /// The number of calls of [`Self::renew`]. A change ends the open streams.
     renewals: watch::Sender<u64>,
 }
@@ -92,23 +98,12 @@ struct Ready {
     expires_at: Option<Timestamp>,
 }
 
+/// The reason for a pause before the next sign-in.
 struct Failure {
     error: Error,
-    count: u32,
+    /// The settings of the failed sign-in.
+    user: Option<Result<Settings, Error>>,
     until: Instant,
-}
-
-impl State {
-    /// Delays the next sign-in after a failure.
-    fn fail(&mut self, error: Error) {
-        let count = self.failure.as_ref().map_or(0, |failure| failure.count);
-        let pause = SIGN_IN_PAUSE * 2_u32.saturating_pow(count);
-        self.failure = Some(Failure {
-            error,
-            count: count + 1,
-            until: Instant::now() + pause.min(LONGEST_SIGN_IN_PAUSE),
-        });
-    }
 }
 
 impl Connection {
@@ -135,6 +130,7 @@ impl Connection {
             program,
             protection: Protection::new(&context.name, is_protected),
             state: Mutex::default(),
+            failures: AtomicU32::new(0),
             renewals: watch::Sender::new(0),
         })
     }
@@ -165,31 +161,51 @@ impl Connection {
                 renewals,
                 ..State::default()
             };
+            self.failures.store(0, Ordering::Relaxed);
         }
         if let Some(ready) = &state.ready
             && !is_expiring(ready.expires_at)
         {
             return Ok(ready.clone());
         }
-        if let Some(failure) = &state.failure
-            && Instant::now() < failure.until
-        {
-            return Err(failure.error.clone());
+        let user = match &self.oidc {
+            Some(user) => Some(user.settings().await),
+            None => None,
+        };
+        if let Some(failure) = &state.failure {
+            if failure.user != user {
+                // The user signed in with another program, so the old failure has no meaning.
+                self.failures.store(0, Ordering::Relaxed);
+            } else if Instant::now() < failure.until {
+                return Err(failure.error.clone());
+            }
         }
-        match self.sign_in(id).await {
+        match self.sign_in(id, user.clone()).await {
             Ok(ready) => {
                 state.ready = Some(ready.clone());
                 state.failure = None;
                 Ok(ready)
             }
             Err(error) => {
-                state.fail(error.clone());
+                let count = self.failures.fetch_add(1, Ordering::Relaxed);
+                let pause = SIGN_IN_PAUSE * 2_u32.saturating_pow(count);
+                state.failure = Some(Failure {
+                    error: error.clone(),
+                    user,
+                    until: Instant::now() + pause.min(LONGEST_SIGN_IN_PAUSE),
+                });
                 Err(error)
             }
         }
     }
 
-    async fn sign_in(&self, id: u64) -> Result<Ready, Error> {
+    /// Signs the user in. `user` contains the settings of a user with a token of an identity
+    /// provider.
+    async fn sign_in(
+        &self,
+        id: u64,
+        user: Option<Result<Settings, Error>>,
+    ) -> Result<Ready, Error> {
         let mut config = self.config.clone();
         let mut expires_at = None;
         if let Some(program) = &self.program {
@@ -197,8 +213,8 @@ impl Connection {
             expires_at = credentials.expires_at;
             credentials.add_to(&mut config.auth_info);
         }
-        if let Some(user) = &self.oidc {
-            let token = user.token(EXPIRY_MARGIN).await?;
+        if let Some(user) = user {
+            let token = user?.token(EXPIRY_MARGIN).await?;
             expires_at = Some(token.expires_at);
             config.auth_info.token = Some(token.text.into());
         }
@@ -214,7 +230,7 @@ impl Connection {
     /// `None` means that the program finds its credentials in the kubeconfig.
     pub async fn lasting_token(&self, time: SignedDuration) -> Result<Option<IdToken>, Error> {
         match &self.oidc {
-            Some(user) => user.token(time).await.map(Some),
+            Some(user) => user.settings().await?.token(time).await.map(Some),
             None => Ok(None),
         }
     }
@@ -253,6 +269,7 @@ impl Connection {
             };
             let status = response.status();
             if status.is_success() {
+                self.failures.store(0, Ordering::Relaxed);
                 return Ok(response);
             }
             // The API server did not run a rejected request, so a repetition is safe.
@@ -350,6 +367,9 @@ impl Connection {
                 if std::mem::take(&mut can_sign_in) {
                     continue;
                 }
+            }
+            if result.is_ok() {
+                self.failures.store(0, Ordering::Relaxed);
             }
             return result;
         }
@@ -469,12 +489,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        fs,
-        os::unix::fs::PermissionsExt as _,
-        sync::atomic::{AtomicU32, Ordering},
-        thread,
-    };
+    use std::{fs, os::unix::fs::PermissionsExt as _, thread};
 
     use serde_json::json;
 
@@ -601,6 +616,46 @@ printf '{"status": {"token": "token-%d"}}' "$(wc -l < runs)"
         cluster.reconnect();
         wait(&|state| *state == WatchState::Live);
         assert_eq!(runs(&server), 3);
+    }
+
+    #[test]
+    fn the_pause_grows_until_a_request_succeeds() {
+        let accepts = std::sync::Arc::new(AtomicU32::new(0));
+        let server = FakeServer::start({
+            let accepts = accepts.clone();
+            move |_, answer| match accepts.load(Ordering::SeqCst) {
+                0 => answer.json(401, &unauthorized()),
+                _ => answer.json(200, &json!({"metadata": {}, "items": []})),
+            }
+        });
+        let cluster = connect(&server);
+        let fail = server.folder.path().join("fail");
+        // Returns the pause after a failed sign-in, and ends it.
+        let pause = || {
+            let mut state = cluster.engine.connection.state.blocking_lock();
+            let failure = state.failure.as_mut().unwrap();
+            let now = Instant::now();
+            let pause = failure.until - now;
+            failure.until = now;
+            pause.as_secs_f32().round()
+        };
+        fs::write(&fail, "").unwrap();
+        assert!(matches!(list(&cluster), Err(Error::Authentication { .. })));
+        assert_eq!(pause(), 5.);
+        // The program returns a token again, but the API server rejects it.
+        fs::remove_file(&fail).unwrap();
+        assert_eq!(list(&cluster), Err(Error::Unauthorized));
+        fs::write(&fail, "").unwrap();
+        assert!(matches!(list(&cluster), Err(Error::Authentication { .. })));
+        assert_eq!(pause(), 10.);
+
+        fs::remove_file(&fail).unwrap();
+        accepts.store(1, Ordering::SeqCst);
+        assert_eq!(list(&cluster), Ok(0));
+        fs::write(&fail, "").unwrap();
+        accepts.store(0, Ordering::SeqCst);
+        assert!(matches!(list(&cluster), Err(Error::Authentication { .. })));
+        assert_eq!(pause(), 5.);
     }
 
     #[test]

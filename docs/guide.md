@@ -94,7 +94,8 @@ Wheelhouse uses the `id-token` of the user. After its end, Wheelhouse requests a
 - **Refresh tokens for one use:** Some identity providers accept a refresh token only once. After Wheelhouse used the token, `kubectl` and the next start of Wheelhouse need a new sign-in.
 - **Time limit:** The identity provider must answer within 30 seconds. Otherwise, Wheelhouse does not send your request to the cluster, and the message names the provider.
 - **Certificate:** macOS must trust the certificate of the identity provider. Wheelhouse ignores `idp-certificate-authority` in the kubeconfig file.
-- **After a new sign-in:** Select **File** > **Reconnect**. Wheelhouse then reads the tokens of the kubeconfig file again.
+- **After a new sign-in:** The next request uses the new tokens of the kubeconfig file. To update all pages at once, select **File** > **Reconnect**.
+- **After a failure:** Wheelhouse pauses before the next attempt. The pause starts with 5 seconds, and grows up to 5 minutes until a request succeeds. New settings in the kubeconfig file end the pause.
 
 ## Protect a cluster
 
