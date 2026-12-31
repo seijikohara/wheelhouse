@@ -41,9 +41,10 @@ The page lists the contexts of the following files:
 | Connect again after an interruption | Select **File** > **Reconnect**. |
 | Use the changed credentials of a kubeconfig file | Select **File** > **Reconnect**. |
 | Show the next or the previous cluster | Press <kbd>⌃Tab</kbd> or <kbd>⌃⇧Tab</kbd>. |
-| Close a cluster | Click the cross on the tab. The logs, shells, and forwarded ports of the cluster end. |
+| Close a cluster | Click the cross on the tab, or click the tab with the middle button. The logs, shells, and forwarded ports of the cluster end. |
 
 - **Tabs:** Each open context has a tab at the top of the window. A number on the tab shows how many problems the cluster has.
+- **Many tabs:** If the tabs need more space than the window has, the tabs scroll. The tab of the shown cluster is always visible.
 - **Context without verification:** The text **does not verify the server** marks a context whose kubeconfig turns off the verification. The tab of the context shows a shield.
 - **Start of the app:** Wheelhouse never connects on its own at the start.
 - **Local network:** On macOS 15 or later, an app needs your permission for the local network. If the cluster is in your local network, allow the access at the first connection.
@@ -144,7 +145,8 @@ To return to the protection earlier, click the button at the same place again.
 ### Change the protection of a context
 
 1. Press <kbd>⌘,</kbd> to open the settings.
-2. Turn the switch **Protected** of the context on or off.
+2. Select the page **Connections**.
+3. Turn the switch **Protected** of the context on or off.
 
 Before the switch removes the protection, Wheelhouse asks for the name of the context.
 
@@ -217,7 +219,7 @@ The sidebar lists the types of the cluster. Click a type to see the objects.
 - **Custom types:** Your custom types are in the section **Custom**.
 - **Update:** The list follows the cluster.
 - **Favorite types:** To keep a type at the top of the sidebar, right-click the type, and select **Keep at the top**.
-- **Missing permission:** A crossed circle next to a type means that you have no permission to list the type.
+- **Missing permission:** A crossed circle next to a type means that you have no permission to list the type. Point to the circle to read the reason.
 
 | Goal | Action |
 | --- | --- |
@@ -228,7 +230,12 @@ The sidebar lists the types of the cluster. Click a type to see the objects.
 | See more columns | Click **Show all columns**. |
 | Open the details | Double-click a row, or press <kbd>Return</kbd>. |
 | Select several objects | Hold <kbd>⌘</kbd> or <kbd>⇧</kbd> during the click. |
-| See the commands of an object | Right-click the row, or press <kbd>⌘↓</kbd>. |
+| See the commands of the selected objects | Press <kbd>⌘↓</kbd>. |
+| See the commands of one object | Right-click the row. A frame marks the row, and your selection stays the same. |
+
+- **Right-click on a selected row:** The menu applies to all selected objects.
+- **Deleted objects:** An object that disappears from the list also leaves the selection. The arrow keys continue at the position of the object.
+- **New objects:** A new object never joins the selection, also after <kbd>⌘A</kbd>.
 
 ### Read the columns
 
@@ -674,14 +681,21 @@ Press <kbd>⌘K</kbd>, and enter a part of a name.
 
 ## Change the settings
 
-Press <kbd>⌘,</kbd> to open the settings:
+Press <kbd>⌘,</kbd> to open the settings. The search field above the two pages finds a setting by its name.
+
+The page **General** contains the settings of the app:
 
 | Setting | Values | Default | Effect |
 | --- | --- | --- | --- |
 | **Text size** | 12 to 22 | 16 | The size of the text. The setting shows the size in percent. |
-| **Lines of a log** | 5,000, 10,000, 25,000, or 50,000 | 50,000 | The number of lines that Wheelhouse keeps in memory for each log |
+| **Latest lines of a log** | 5,000, 10,000, 25,000, or 50,000 | 50,000 | The number of lines that Wheelhouse keeps in memory for each log |
 | **CPU and memory** | 15 seconds, 30 seconds, 1 minute, or 5 minutes | 30 seconds | The time between two measurements of the pods and the nodes |
 | **Option key in the shell** | Meta or Symbols | Meta | **Meta** sends commands such as <kbd>⌥B</kbd> to the shell. **Symbols** types the characters of your keyboard layout. |
+
+The page **Connections** contains the settings of the clusters:
+
+| Setting | Values | Default | Effect |
+| --- | --- | --- | --- |
 | **Kubeconfig files** | Files | None | More files for the page **Contexts**. Wheelhouse never changes the files. |
 | **Contexts** | Color and protection | By the name | The color and the [protection](#protect-a-cluster) of each context |
 
@@ -809,8 +823,17 @@ The following shortcuts work in the whole app:
 | Close the window and quit | <kbd>⌘W</kbd> or <kbd>⌘Q</kbd> |
 | Minimize the window | <kbd>⌘M</kbd> |
 | Hide Wheelhouse, or hide the other apps | <kbd>⌘H</kbd>, <kbd>⌥⌘H</kbd> |
-| Go to the next control | <kbd>Tab</kbd> |
+| Go to the next or the previous control | <kbd>Tab</kbd>, <kbd>⇧Tab</kbd> |
 | Close a dialog | <kbd>Esc</kbd>. The dialog of a running change closes at the end of the change. |
+
+The sidebar, the tabs, and each list are one control for <kbd>Tab</kbd>. The following shortcuts work in the sidebar and in the tabs:
+
+| Action | Shortcut |
+| --- | --- |
+| Go to the next or the previous entry of the sidebar | <kbd>↓</kbd>, <kbd>↑</kbd> |
+| Go to the next or the previous tab | <kbd>→</kbd>, <kbd>←</kbd> |
+| Go to the first or the last entry or tab | <kbd>Home</kbd>, <kbd>End</kbd> |
+| Open the entry or the tab | <kbd>Return</kbd> or <kbd>Space</kbd> |
 
 The following shortcuts work in a list:
 
@@ -818,12 +841,13 @@ The following shortcuts work in a list:
 | --- | --- |
 | Select the next or the previous row | <kbd>↓</kbd>, <kbd>↑</kbd> |
 | Add the next or the previous row to the selection | <kbd>⇧↓</kbd>, <kbd>⇧↑</kbd> |
-| Move by 20 rows | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> |
+| Move by the visible rows | <kbd>Page Down</kbd>, <kbd>Page Up</kbd> |
 | Select the first or the last row | <kbd>Home</kbd>, <kbd>End</kbd> |
+| Extend the selection to the first or the last row | <kbd>⇧Home</kbd>, <kbd>⇧End</kbd> |
 | Select all rows | <kbd>⌘A</kbd> |
 | Open the details | <kbd>Return</kbd> |
 | Copy the names of the selected objects | <kbd>⌘C</kbd> |
-| See the commands for the selected objects | <kbd>⌘↓</kbd> |
+| See the commands of the selected objects | <kbd>⌘↓</kbd> |
 | Delete the selected objects after a confirmation | <kbd>⌘⌫</kbd> |
 
 The section [Use the keyboard in a shell](#use-the-keyboard-in-a-shell) lists the shortcuts of a shell.

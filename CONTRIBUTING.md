@@ -91,6 +91,11 @@ flowchart TD
 | `crates/wheelhouse/src/actions.rs` | The menus and the keyboard shortcuts |
 | `crates/wheelhouse/src/quit.rs` | Asks before the app quits, and waits for the end of `helm` |
 | `crates/wheelhouse/src/ui` | Draws the window |
+| `crates/wheelhouse/src/ui/elements.rs` | The small elements that several parts of the window share |
+| `crates/wheelhouse/src/ui/data_table.rs` | The common settings of the tables with objects and with Helm releases |
+| `crates/wheelhouse/src/ui/pages/list/rows.rs` | Draws the rows, the header, and the menu of a list of objects |
+| `crates/wheelhouse/src/ui/held_keys.rs` | Ignores the repeats of a key that the user still holds |
+| `crates/wheelhouse/src/ui/tests` | The tests of the window |
 | `crates/wheelhouse/src/testing` | The invented cluster for the tests and the images |
 | `script/bundle` | Creates and signs the app bundle |
 | `script/test-cluster` | Starts and stops a disposable cluster, and runs the tests that need the cluster |

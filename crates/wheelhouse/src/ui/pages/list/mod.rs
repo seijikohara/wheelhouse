@@ -91,7 +91,7 @@ pub struct ListPage {
     derived: HashMap<ObjectKey, Derived>,
     entries: Vec<Entry>,
     shown: Rc<[Entry]>,
-    /// All columns, also those that do not fit.
+    /// All columns, also the ones that do not fit.
     columns: Vec<ListColumn>,
     layout: Layout,
     /// The width of the list at the previous drawing.

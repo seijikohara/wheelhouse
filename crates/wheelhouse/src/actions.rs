@@ -163,7 +163,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-down", ShowObjectCommands, list),
         KeyBinding::new("cmd-backspace", Delete, list),
     ]);
-    // The menu does not use these keys, so they would move the selection of the table.
+    // The menu does not use the keys of the table, so the keys would move the selection of the table.
     let menu = format!("{LIST_CONTEXT} > PopupMenu");
     cx.bind_keys(TABLE_KEYS.map(|key| KeyBinding::new(key, NoAction, Some(menu.as_str()))));
     // GPUI Kit moves the selection with the other keys. Its table removes the selection with
