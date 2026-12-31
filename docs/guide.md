@@ -512,7 +512,15 @@ For a user with the authentication provider `oidc`, Wheelhouse gives a valid tok
 
 The cluster does not check a rollback or a removal before you confirm it. Wheelhouse offers no undo for the three changes.
 After an upgrade, you can return to the previous revision with **Roll back…**.
-If you stop an upgrade or a rollback, the release can keep the state `pending-upgrade` or `pending-rollback`.
+
+If you click **Stop** during one of the three changes, Helm has 10 seconds to store the state of the release.
+After the 10 seconds, Wheelhouse ends `helm`.
+
+
+- **Stored state:** The release gets the state `failed`, and it can contain a part of the change. You can change the release again.
+- **No stored state:** The release keeps a state such as `pending-upgrade`, and Helm refuses the next change.
+- **Quit during the stop:** The window closes, and the app quits after Helm ended.
+
 Read the state with `helm history` before you change the release again.
 
 ### Upgrade a Helm release

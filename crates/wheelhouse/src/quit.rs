@@ -3,19 +3,56 @@
 //! ⌘Q, the command Quit of the Dock, and a logout all lead to `terminate:` of
 //! AppKit. AppKit then asks [`QuitQuestion`]. The window has the answer, because it
 //! knows the running changes, the changed YAML, and the open shells. The app quits
-//! after its window closed.
+//! after its window closed, and after all work with a [`Delay`] ended.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    mem,
+    rc::Rc,
+};
 
-use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity};
+use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures_util::{FutureExt as _, StreamExt as _};
+use gpui_kit::{AnyWindowHandle, App, AsyncApp, Entity, Global};
 
 use crate::ui::Shell;
+
+/// Delays the end of the app until the caller drops the value. The work must end soon,
+/// because the app has no window during the delay.
+pub struct Delay {
+    _end: UnboundedSender<()>,
+}
+
+impl Delay {
+    pub fn new(cx: &mut App) -> Self {
+        Self {
+            _end: cx.default_global::<Delays>().sender.clone(),
+        }
+    }
+}
+
+/// All values of [`Delay`]. The receiver ends together with the last sender.
+struct Delays {
+    sender: UnboundedSender<()>,
+    ends: UnboundedReceiver<()>,
+}
+
+impl Default for Delays {
+    fn default() -> Self {
+        let (sender, ends) = unbounded();
+        Self { sender, ends }
+    }
+}
+
+impl Global for Delays {}
 
 /// The question whether the app can quit now.
 #[derive(Clone, Default)]
 pub struct QuitQuestion {
-    /// `None` means that the app has no window, so nothing can delay the end.
+    /// `None` means that the app has no window.
     window: Rc<RefCell<Option<Window>>>,
+    /// Whether the app waits for the end of a [`Delay`] without a window.
+    is_waiting: Rc<Cell<bool>>,
 }
 
 #[derive(Clone)]
@@ -41,17 +78,33 @@ impl QuitQuestion {
             shell: shell.clone(),
             app: cx.to_async(),
         });
-        let window = self.window.clone();
+        let this = self.clone();
         cx.on_window_closed(move |cx, _| {
-            *window.borrow_mut() = None;
-            // No command opens the window again. AppKit asks a second time.
-            cx.quit();
+            *this.window.borrow_mut() = None;
+            let Delays { sender, mut ends } = mem::take(cx.default_global());
+            drop(sender);
+            if ends.next().now_or_never().is_some() {
+                // No command opens the window again. AppKit asks a second time.
+                cx.quit();
+                return;
+            }
+            this.is_waiting.set(true);
+            let is_waiting = this.is_waiting.clone();
+            cx.spawn(async move |cx| {
+                ends.next().await;
+                is_waiting.set(false);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
         })
         .detach();
     }
 
     /// Returns whether the app can quit. Otherwise, the window shows the reason.
     pub fn can_quit(&self) -> bool {
+        if self.is_waiting.get() {
+            return false;
+        }
         let Some(mut window) = self.window.borrow().clone() else {
             return true;
         };

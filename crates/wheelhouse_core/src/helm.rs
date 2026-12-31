@@ -2,7 +2,7 @@
 
 mod upgrade;
 
-use std::{collections::HashMap, ffi::OsString, fmt, io::Read as _};
+use std::{collections::HashMap, ffi::OsString, fmt, io::Read as _, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use flate2::read::GzDecoder;
@@ -11,17 +11,16 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
 use crate::{
-    Context, Error, ShellEnvironment,
+    Context, Control, Error, ShellEnvironment,
     connection::Connection,
-    control::record_change,
     object::{Object, read_time, to_yaml},
-    process,
+    process::{self, Finished, Running},
     resource::{ObjectRef, ResourceType},
     watch::{Namespaces, Objects, Query, list},
 };
 
 pub use upgrade::{ChartLocation, ReleaseUpgrade, ReviewedUpgrade};
-pub(crate) use upgrade::{preview, upgrade};
+pub(crate) use upgrade::{prepare_upgrade, preview};
 
 /// The labels of the objects with the releases.
 const RELEASES: &str = "owner=helm";
@@ -51,6 +50,9 @@ const TOKEN_VARIABLE: &str = "HELM_KUBETOKEN";
 /// The shortest life of the token at the start of `helm`, which cannot renew it. A change of
 /// a release can take some minutes.
 const TOKEN_LIFE: SignedDuration = SignedDuration::from_mins(5);
+/// The time that `helm` has to store the state of a release after the user stopped a change.
+/// Without the state, Helm refuses the next change of the release.
+pub const HELM_STOP_TIME: Duration = Duration::from_secs(10);
 
 /// The type of the objects in which Helm stores a release.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -415,14 +417,13 @@ pub(crate) enum Command<'a> {
     Uninstall(&'a Release),
 }
 
-impl Command<'_> {
-    /// Runs the command. The caller must check the protection of the context.
-    pub async fn run(
+impl<'a> Command<'a> {
+    /// Prepares the command. The caller must check the protection of the context.
+    pub async fn prepare(
         self,
         connection: &Connection,
-        environment: &ShellEnvironment,
         context: &Context,
-    ) -> Result<(), Error> {
+    ) -> Result<Program<'a>, Error> {
         let (verb, release, revision) = match self {
             Self::RollBack(release) => ("rollback", release, Some(release.revision.to_string())),
             Self::Uninstall(release) => ("uninstall", release, None),
@@ -435,9 +436,7 @@ impl Command<'_> {
             operands: revision.into_iter().collect(),
             input: None,
         };
-        let program = call.prepare(connection, context).await?;
-        record_change();
-        program.run(environment).await.map(|_| ())
+        call.prepare(connection, context).await
     }
 }
 
@@ -491,7 +490,7 @@ impl<'a> Call<'a> {
 
 /// The program `helm` before its start. The type has no debug output, because the variables
 /// and the input can contain secrets.
-struct Program<'a> {
+pub(crate) struct Program<'a> {
     arguments: Vec<String>,
     variables: Vec<(&'static str, OsString)>,
     input: Option<&'a str>,
@@ -500,17 +499,41 @@ struct Program<'a> {
 }
 
 impl Program<'_> {
-    /// Runs the program, and returns its output. The output can contain secrets.
+    /// Runs the program, and returns its output. The output can contain secrets. The
+    /// program ends at once if the caller drops the future.
     async fn run(self, environment: &ShellEnvironment) -> Result<Vec<u8>, Error> {
-        let run = process::run_with_input(
-            environment,
-            PROGRAM,
-            HINT,
-            &self.arguments,
-            self.variables,
-            self.input,
-        );
-        let finished = run.await?;
+        let running = self.start(environment)?;
+        let finished = running.finish(self.input).await?;
+        self.read(finished)
+    }
+
+    /// Runs the program for a change. After a cancellation, Helm has [`HELM_STOP_TIME`] to
+    /// store the state of the release.
+    pub async fn perform(
+        self,
+        environment: &ShellEnvironment,
+        control: &Control,
+    ) -> Result<(), Error> {
+        if control.is_canceled() {
+            return Err(Error::Canceled);
+        }
+        let running = self.start(environment)?;
+        let finished = running.finish_or_stop(self.input, control, HELM_STOP_TIME);
+        let result = finished.await.and_then(|finished| self.read(finished));
+        match result {
+            // The release can contain a part of the change.
+            Err(_) if control.is_canceled() => Err(Error::Unconfirmed(Box::new(Error::Canceled))),
+            result => result.map(|_| ()),
+        }
+    }
+
+    fn start(&self, environment: &ShellEnvironment) -> Result<Running, Error> {
+        let variables = self.variables.iter().map(|(name, value)| (name, value));
+        process::start(environment, PROGRAM, HINT, &self.arguments, variables)
+    }
+
+    /// Returns the output, or the reason of a failure.
+    fn read(&self, finished: Finished) -> Result<Vec<u8>, Error> {
         if finished.status.success() {
             return Ok(finished.output);
         }

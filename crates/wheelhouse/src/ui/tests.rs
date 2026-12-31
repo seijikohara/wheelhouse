@@ -1171,6 +1171,37 @@ fn an_upgrade_shows_its_differences_first(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_stopped_upgrade_ends_before_the_app(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_upgrade("https://charts.example.com");
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click_during_work("perform");
+    assert!(!app.has("stopping"));
+    app.click_during_work("cancel-change");
+    // Helm still stores the state of the release.
+    let text = app.shown_in("stopping");
+    assert!(text.contains("at most 10 seconds"), "{text}");
+    assert!(app.has_focus("cancel-change"));
+    app.press_during_work("enter");
+    app.press_during_work("escape");
+    assert!(app.has("stopping"), "the dialog stays open");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("stopping"));
+    assert!(app.has("review-error"));
+
+    app.click_during_work("perform");
+    app.click_during_work("cancel-change");
+    let question = app.quit_question();
+    assert!(!question.can_quit());
+    app.click_during_work("leave");
+    assert!(app.is_closed());
+    assert!(!question.can_quit(), "the change did not end");
+    app.cx.run_until_parked();
+    assert!(question.can_quit());
+}
+
+#[gpui_kit::test]
 fn an_upgrade_explains_its_problems(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open_upgrade("charts/web");

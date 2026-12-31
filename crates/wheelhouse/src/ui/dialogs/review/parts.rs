@@ -18,7 +18,9 @@ use gpui_kit::{
     px,
 };
 use jiff::Timestamp;
-use wheelhouse_core::{Changed, DrainPod, DrainProgress, Error, ObjectRef, RemainingPod, Revision};
+use wheelhouse_core::{
+    Changed, DrainPod, DrainProgress, Error, HELM_STOP_TIME, ObjectRef, RemainingPod, Revision,
+};
 
 use super::{Failure, Preview, Question, ReviewDialog, State, outcome::is_unconfirmed};
 use crate::{
@@ -551,6 +553,17 @@ impl Render for ReviewDialog {
             State::Working(Some(progress)) => Some(self.render_progress(progress, cx)),
             _ => None,
         };
+        let stopping = self.is_stopping().then(|| {
+            let text = format!(
+                "Helm has at most {} seconds to store the state of the release.",
+                HELM_STOP_TIME.as_secs()
+            );
+            paragraph(text.clone())
+                .id("stopping")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(text)
+        });
         let obstacle = self
             .obstacle(cx)
             .map(|text| banner(IconName::Lock, cx.theme().yellow, text, cx));
@@ -587,5 +600,6 @@ impl Render for ReviewDialog {
             .children(lines)
             .children(name)
             .children(progress)
+            .children(stopping)
     }
 }

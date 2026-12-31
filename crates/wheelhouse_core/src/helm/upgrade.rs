@@ -4,8 +4,8 @@ use std::{fmt, path::PathBuf, str::FromStr};
 
 use serde_json::Value;
 
-use super::{Call, Release, ReleaseContent, content, history, read_content, read_release};
-use crate::{Context, Error, ShellEnvironment, connection::Connection, control::record_change};
+use super::{Call, Program, Release, ReleaseContent, content, history, read_content, read_release};
+use crate::{Context, Error, ShellEnvironment, connection::Connection};
 
 const REGISTRY: &str = "oci://";
 const REPOSITORIES: [&str; 2] = ["https://", "http://"];
@@ -216,13 +216,12 @@ pub(crate) async fn preview(
     })
 }
 
-/// Performs an upgrade. The caller must check the protection of the context.
-pub(crate) async fn upgrade(
+/// Prepares an upgrade. The caller must check the protection of the context.
+pub(crate) async fn prepare_upgrade<'a>(
     connection: &Connection,
-    environment: &ShellEnvironment,
     context: &Context,
-    reviewed: &ReviewedUpgrade,
-) -> Result<(), Error> {
+    reviewed: &'a ReviewedUpgrade,
+) -> Result<Program<'a>, Error> {
     let before = &reviewed.before.release;
     let present = newest(connection, before).await?;
     if (present.revision, &present.uid) != (before.revision, &before.uid) {
@@ -231,9 +230,7 @@ pub(crate) async fn upgrade(
     // A repository can have a newer version now.
     let version = Some(&*reviewed.after.release.chart_version);
     let call = call(&reviewed.upgrade, version, &[])?;
-    let program = call.prepare(connection, context).await?;
-    record_change();
-    program.run(environment).await.map(|_| ())
+    call.prepare(connection, context).await
 }
 
 fn changed(release: &Release) -> Error {
@@ -245,7 +242,7 @@ fn changed(release: &Release) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{fs, thread};
 
     use serde_json::json;
 
@@ -253,7 +250,10 @@ mod tests {
         super::tests::{release, server, write_program},
         *,
     };
-    use crate::{Cluster, Control, Namespaces, testing::FakeServer};
+    use crate::{
+        Cluster, Control, Namespaces,
+        testing::{FakeServer, eventually},
+    };
 
     fn location(text: &str) -> ChartLocation {
         text.parse().unwrap()
@@ -431,5 +431,48 @@ mod tests {
             let error = cluster.preview_upgrade(&upgrade, &control);
             assert!(matches!(error, Err(Error::NotPossible(_))), "{error:?}");
         }
+    }
+
+    /// Helm stores the state `failed` after the signal. It first writes to its output, so
+    /// it ends without the state if nobody reads the output any more.
+    #[test]
+    fn a_stopped_change_leaves_time_to_store_its_state() {
+        let server = server(&[]);
+        write_helm(&server, 3);
+        let cluster = server.connect();
+        let upgrade = upgrade(&cluster, "https://charts.example.com", None);
+        let reviewed = cluster
+            .preview_upgrade(&upgrade, &Control::default())
+            .unwrap();
+        let folder = server.folder.path().display();
+        let script = format!(
+            "trap 'echo canceled; echo canceled >&2; sleep 1; \
+             echo \"$1\" >> \"{folder}/failed\"; exit 1' TERM\n\
+             echo \"$1\" >> '{folder}/started'\n\
+             while :; do sleep 0.1; done"
+        );
+        write_program(&server, &script);
+        let release = &upgrade.release;
+        type Change<'a> = &'a (dyn Fn(&Control) -> Result<(), Error> + Sync);
+        let changes: [Change; 3] = [
+            &|control| cluster.upgrade_release(&reviewed, control),
+            &|control| cluster.roll_back_release(release, control),
+            &|control| cluster.uninstall_release(release, control),
+        ];
+        for (index, change) in changes.into_iter().enumerate() {
+            let control = Control::default();
+            let result = thread::scope(|scope| {
+                let result = scope.spawn(|| change(&control));
+                eventually("the start of helm", || {
+                    (read(&server, "started").lines().count() > index).then_some(())
+                });
+                control.cancel();
+                result.join().unwrap()
+            });
+            // The release can contain a part of the change.
+            assert_eq!(result, Err(Error::Unconfirmed(Box::new(Error::Canceled))));
+            assert_eq!(read(&server, "failed"), read(&server, "started"));
+        }
+        assert_eq!(read(&server, "failed"), "upgrade\nrollback\nuninstall\n");
     }
 }

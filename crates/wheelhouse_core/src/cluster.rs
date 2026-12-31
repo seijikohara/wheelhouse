@@ -474,8 +474,9 @@ impl Cluster {
         helm::is_installed(&self.environment)
     }
 
-    /// Returns a Helm release to the given old revision with the command `helm`. A
-    /// cancellation can leave the release in the state `pending-rollback`.
+    /// Returns a Helm release to the given old revision with the command `helm`. After a
+    /// cancellation, Helm has [`HELM_STOP_TIME`](crate::HELM_STOP_TIME) to store the state of
+    /// the release. Otherwise, the release keeps the state `pending-rollback`.
     ///
     /// # Errors
     ///
@@ -483,13 +484,11 @@ impl Cluster {
     /// it fails. [`Error::Outdated`] means that another release has the name now.
     pub fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
         let command = helm::Command::RollBack(release);
-        self.run_helm(
-            command.run(self.connection(), &self.environment, &self.context),
-            control,
-        )
+        self.change_release(command.prepare(self.connection(), &self.context), control)
     }
 
-    /// Deletes a Helm release and its objects with the command `helm`.
+    /// Deletes a Helm release and its objects with the command `helm`. A cancellation works
+    /// as in [`Self::roll_back_release`].
     ///
     /// # Errors
     ///
@@ -497,10 +496,7 @@ impl Cluster {
     /// it fails. [`Error::Outdated`] means that another release has the name now.
     pub fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
         let command = helm::Command::Uninstall(release);
-        self.run_helm(
-            command.run(self.connection(), &self.environment, &self.context),
-            control,
-        )
+        self.change_release(command.prepare(self.connection(), &self.context), control)
     }
 
     /// Returns the effect of an upgrade of a Helm release without performing it. The
@@ -519,8 +515,8 @@ impl Cluster {
         self.run_helm(work, control)
     }
 
-    /// Installs the reviewed version of a chart with the reviewed values. A
-    /// cancellation can leave the release in the state `pending-upgrade`.
+    /// Installs the reviewed version of a chart with the reviewed values. A cancellation
+    /// works as in [`Self::roll_back_release`].
     ///
     /// # Errors
     ///
@@ -531,13 +527,20 @@ impl Cluster {
         reviewed: &ReviewedUpgrade,
         control: &Control,
     ) -> Result<(), Error> {
-        let work = helm::upgrade(
-            self.connection(),
-            &self.environment,
-            &self.context,
-            reviewed,
-        );
-        self.run_helm(work, control)
+        let work = helm::prepare_upgrade(self.connection(), &self.context, reviewed);
+        self.change_release(work, control)
+    }
+
+    /// Prepares and performs a change of a release. A cancellation ends the preparation at
+    /// once.
+    fn change_release<'a>(
+        &self,
+        prepare: impl Future<Output = Result<helm::Program<'a>, Error>>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        let program = self.run_helm(prepare, control)?;
+        self.engine
+            .finish(program.perform(&self.environment, control))
     }
 
     fn run_helm<T>(

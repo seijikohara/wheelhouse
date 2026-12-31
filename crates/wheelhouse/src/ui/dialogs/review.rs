@@ -31,6 +31,7 @@ use crate::{
         ClusterEvent, ClusterModel,
         proposal::{Proposal, Proposals, Undo, Work, has_same_content},
     },
+    quit::Delay,
     ui::{differences::Differences, held_keys, notices},
 };
 
@@ -83,6 +84,9 @@ struct ReviewDialog {
     possible: Vec<Changed>,
     /// Ends the work of the present change.
     control: Control,
+    /// Helm still stores the state of a release after the user stopped its change. The
+    /// app must not quit before the end.
+    stop: Option<Delay>,
     /// The dialog on the screen. `None` means that the user closed it.
     dialog: Option<DialogId>,
     /// The focus of the dialog itself. The library uses it if the focused element
@@ -132,7 +136,7 @@ fn show(
         move |dialog, _, cx| {
             let this = view.read(cx);
             let title = this.title();
-            let is_working = this.is_working();
+            let (is_working, is_stopping) = (this.is_working(), this.is_stopping());
             let is_ready = this.is_ready(cx);
             let (is_dangerous, needs_button) = (this.is_dangerous(), this.needs_button());
             let label = this.proposal.as_ref().map_or_else(
@@ -151,7 +155,12 @@ fn show(
             };
             let cancel = Button::new("cancel-change")
                 .outline()
-                .label(if is_working { "Stop" } else { "Cancel" })
+                .label(match (is_working, is_stopping) {
+                    (_, true) => "Stopping…",
+                    (true, false) => "Stop",
+                    (false, false) => "Cancel",
+                })
+                .loading(is_stopping)
                 .track_focus(&this.cancel_focus);
             let (on_key, on_click) = (view.clone(), view.clone());
             let (on_cancel, on_close, on_leave) = (view.clone(), view.clone(), view.clone());
@@ -180,9 +189,8 @@ fn show(
                 .footer(
                     DialogFooter::new()
                         .child(cancel.on_click(move |_, window, cx| {
-                            let this = on_cancel.read(cx);
-                            if this.is_working() {
-                                this.control.cancel();
+                            if on_cancel.read(cx).is_working() {
+                                on_cancel.update(cx, ReviewDialog::stop);
                             } else {
                                 window.close_dialog(cx);
                             }
@@ -254,6 +262,7 @@ impl ReviewDialog {
             changed: Vec::new(),
             possible: Vec::new(),
             control: Control::default(),
+            stop: None,
             dialog: None,
             dialog_focus: None,
             perform_focus: cx.focus_handle(),
@@ -270,6 +279,31 @@ impl ReviewDialog {
 
     fn is_working(&self) -> bool {
         matches!(self.state, State::Working(_))
+    }
+
+    /// Returns whether the app waits for the end of a change that the user stopped.
+    fn is_stopping(&self) -> bool {
+        self.stop.is_some()
+    }
+
+    /// Returns whether the command `helm` performs the change.
+    fn changes_release(&self) -> bool {
+        let work = self.proposal.as_ref().map(|proposal| &proposal.work);
+        matches!(
+            work,
+            Some(
+                Work::RollBackRelease(_) | Work::UninstallRelease(_) | Work::UpgradeRelease { .. }
+            )
+        )
+    }
+
+    /// Stops the present change.
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        self.control.cancel();
+        if self.changes_release() {
+            self.stop = Some(Delay::new(cx));
+            cx.notify();
+        }
     }
 
     fn title(&self) -> String {
@@ -589,10 +623,7 @@ impl ReviewDialog {
             return;
         };
         let running = model.read(cx).begin_change();
-        let changes_release = matches!(
-            proposal.work,
-            Work::RollBackRelease(_) | Work::UninstallRelease(_) | Work::UpgradeRelease { .. }
-        );
+        let changes_release = this.read(cx).changes_release();
         let control = Control::default();
         let reviewed = this.update(cx, |this, cx| {
             this.control = control.clone();
@@ -637,6 +668,7 @@ impl ReviewDialog {
                 }
                 let outcome = work.await;
                 drop(running);
+                view.update(cx, |this, _| this.stop = None);
                 if changes_release {
                     // A failure can leave a new revision too.
                     model.update(cx, |_, cx| cx.emit(ClusterEvent::ReleasesChanged));
