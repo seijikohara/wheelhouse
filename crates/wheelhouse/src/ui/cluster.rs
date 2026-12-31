@@ -483,7 +483,7 @@ impl ClusterView {
         }
         self.has_details = self.details.is_none();
         if self.has_details {
-            let selected = self.list().map(|list| list.read(cx).selected());
+            let selected = self.list().map(|list| list.read(cx).selected(cx));
             if let Some(object) = selected.unwrap_or_default().first() {
                 self.show_details(object.clone(), DetailTab::default(), window, cx);
             }

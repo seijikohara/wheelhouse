@@ -1,49 +1,47 @@
 //! The Helm releases of the selected namespaces.
 
 mod details;
-
-use std::collections::HashMap;
+mod table;
 
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, ScrollHandle,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     component::{
         ActiveTheme as _, StyledExt as _,
         alert::AlertVariant,
         button::Button,
         h_flex,
         resizable::{h_resizable, resizable_panel},
+        table::{TableEvent, TableState},
         v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, rems,
+    px,
 };
-use jiff::Timestamp;
 use wheelhouse_core::{Control, Error, Namespaces, Release, ReleaseStore, Releases};
 
-use self::details::{ReleaseDetails, ReleaseEvent};
-use super::list::fit;
+use self::{
+    details::{ReleaseDetails, ReleaseEvent},
+    table::{ReleaseColumn, ReleaseRow, ReleaseTable},
+};
 use crate::{
-    actions::{Confirm, LIST_CONTEXT, SelectFirst, SelectLast, SelectNext, SelectPrevious},
+    actions::{Confirm, LIST_CONTEXT},
     assets::IconName,
     format,
-    model::{
-        ClusterModel, Loaded,
-        release::{health, state, store_name},
-    },
-    theme::{BODY, CAPTION, TITLE},
+    model::{ClusterModel, Loaded, release::store_name},
+    theme::TITLE,
     ui::{
+        data_table,
         elements::{
             alert, caption, empty, empty_actions, explained, measure_width, plain, reading,
-            scroll_area, size_beside, state_shape,
+            size_beside,
         },
         sidebar,
     },
 };
 
-const ROW_HEIGHT: f32 = 30.;
 /// The narrowest list. It has space for the names, the namespaces, and the states.
 const LIST_WIDTH: f32 = 400.;
 /// The width of new details. They become narrower in a small window.
@@ -51,85 +49,17 @@ const DETAILS_WIDTH: f32 = 520.;
 /// The limits of the width of the details.
 const DETAILS_WIDTHS: (f32, f32) = (340., 760.);
 
-/// The space at both ends of a row in pixels.
-const EDGE: f32 = 8.;
-/// The narrowest column with names in rem.
-const NAME_WIDTH: f32 = 8.;
-
-/// A column of the list.
-#[derive(Clone, Copy)]
-enum Column {
-    Name,
-    Namespace,
-    Chart,
-    AppVersion,
-    State,
-    Revision,
-    Updated,
-}
-
-impl Column {
-    fn title(self) -> &'static str {
-        match self {
-            Self::Name => "Name",
-            Self::Namespace => "Namespace",
-            Self::Chart => "Chart",
-            Self::AppVersion => "App version",
-            Self::State => "State",
-            Self::Revision => "Revision",
-            Self::Updated => "Updated",
-        }
-    }
-
-    /// Returns the width in rem. The names use the remaining space.
-    fn width(self) -> Option<f32> {
-        match self {
-            Self::Name => None,
-            Self::Namespace | Self::State => Some(8.),
-            Self::Chart => Some(11.),
-            Self::AppVersion => Some(7.),
-            Self::Revision | Self::Updated => Some(5.),
-        }
-    }
-
-    /// Returns the importance in a narrow list. The names always stay.
-    fn importance(self) -> Option<u8> {
-        match self {
-            Self::AppVersion => Some(0),
-            Self::Revision => Some(1),
-            Self::Chart => Some(2),
-            Self::Updated => Some(3),
-            Self::Namespace => Some(4),
-            Self::State => Some(5),
-            Self::Name => None,
-        }
-    }
-
-    /// Returns an empty cell with the width of the column.
-    fn cell(self) -> Div {
-        let cell = h_flex()
-            .min_w_0()
-            .px_2()
-            .when(matches!(self, Self::Revision | Self::Updated), |this| {
-                this.justify_end()
-            });
-        match self.width() {
-            Some(width) => cell.flex_none().w(rems(width)),
-            None => cell.flex_1().min_w(rems(NAME_WIDTH)),
-        }
-    }
-}
-
 pub struct ReleasesPage {
     model: Entity<ClusterModel>,
     releases: Loaded<Releases>,
-    selected: Option<Key>,
+    table: Entity<TableState<ReleaseTable>>,
     details: Option<(Entity<ReleaseDetails>, Subscription)>,
+    /// The focus of the table. The page keeps it while the list has no rows.
     focus: FocusHandle,
-    scroll: ScrollHandle,
     /// The width of the list. It is zero before the first layout.
     width: Pixels,
     _reading: Option<Task<()>>,
+    _events: Subscription,
 }
 
 impl Focusable for ReleasesPage {
@@ -154,15 +84,22 @@ fn hidden_text(store: ReleaseStore, error: &Error) -> String {
 
 impl ReleasesPage {
     pub fn new(model: Entity<ClusterModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let rows = ReleaseTable::new(window);
+        let table = cx.new(|cx| data_table::state(TableState::new(rows, window, cx)));
+        let events = cx.subscribe_in(&table, window, |this, _, event, window, cx| {
+            if let TableEvent::SelectRow(_) = event {
+                this.show_details(window, cx);
+            }
+        });
         let mut this = Self {
             model,
             releases: Loaded::Reading,
-            selected: None,
             details: None,
-            focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            focus: table.focus_handle(cx),
+            table,
             width: px(0.),
             _reading: None,
+            _events: events,
         };
         this.read(window, cx);
         this
@@ -188,6 +125,8 @@ impl ReleasesPage {
                     }
                     Err(error) => Loaded::Failed(error),
                 };
+                let rows = ReleaseRow::all(this.items());
+                data_table::update(&this.table, cx, |table| table.rows = rows);
                 if this.details.is_some() {
                     this.show_details(window, cx);
                 }
@@ -203,37 +142,11 @@ impl ReleasesPage {
         }
     }
 
-    fn position(&self) -> Option<usize> {
-        let selected = self.selected.as_ref()?;
-        self.items()
-            .iter()
-            .position(|release| key(release) == *selected)
-    }
-
-    fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(release) = self.items().get(index) else {
-            return;
-        };
-        self.selected = Some(key(release));
-        self.scroll.scroll_to_item(index);
-        self.show_details(window, cx);
-    }
-
-    fn step(&mut self, distance: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let last = self.items().len().saturating_sub(1);
-        let index = match self.position() {
-            Some(position) => position.saturating_add_signed(distance).min(last),
-            None if distance < 0 => last,
-            None => 0,
-        };
-        self.select(index, window, cx);
-    }
-
     /// Shows the selected release, or no details after its removal.
     fn show_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        let release = self.position().map(|position| &self.items()[position]);
-        let Some(release) = release.cloned() else {
+        let row = self.table.read(cx).selected_row();
+        let Some(release) = row.and_then(|row| self.items().get(row)).cloned() else {
             self.details = None;
             return;
         };
@@ -286,117 +199,23 @@ impl ReleasesPage {
         }
     }
 
-    /// Returns the columns that fit into the list.
-    fn columns(&self, window: &Window, cx: &App) -> Vec<Column> {
-        let mut columns = vec![Column::Name];
-        if self.has_namespaces(cx) {
-            columns.push(Column::Namespace);
+    /// Selects the columns again after a change of the namespaces, the details, the width, or
+    /// the size of the text.
+    fn fit_columns(&self, window: &Window, cx: &mut Context<Self>) {
+        let text_size = window.rem_size();
+        let width = (self.width - data_table::EDGES).max(px(0.)) / text_size;
+        let columns =
+            ReleaseColumn::fitting(self.has_namespaces(cx), self.details.is_none(), width);
+        let table = self.table.read(cx).delegate();
+        if table.columns != columns || table.text_size != text_size {
+            let table = self.table.clone();
+            cx.defer(move |cx| {
+                data_table::update(&table, cx, |table| {
+                    table.columns = columns;
+                    table.text_size = text_size;
+                });
+            });
         }
-        columns.push(Column::Chart);
-        if self.details.is_none() {
-            columns.push(Column::AppVersion);
-        }
-        columns.extend([Column::State, Column::Revision, Column::Updated]);
-        if self.width > px(0.) {
-            let width = (self.width - px(2. * EDGE)) / window.rem_size();
-            fit(
-                &mut columns,
-                width,
-                |column| column.width().unwrap_or(NAME_WIDTH),
-                |column| column.importance(),
-            );
-        }
-        columns
-    }
-
-    fn render_header(columns: &[Column], cx: &App) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        h_flex()
-            .flex_none()
-            .h_8()
-            .px(px(EDGE))
-            .border_b_1()
-            .border_color(theme.border)
-            .text_size(CAPTION)
-            .text_color(theme.muted_foreground)
-            .children(columns.iter().enumerate().map(|(index, column)| {
-                column
-                    .cell()
-                    .id(("release-column", index))
-                    .test_support()
-                    .role(Role::ColumnHeader)
-                    .aria_label(column.title())
-                    .child(div().truncate().child(column.title()))
-            }))
-    }
-
-    /// Shows a release. `store` is the one that distinguishes it from another release with
-    /// the same name.
-    fn render_row(
-        &self,
-        index: usize,
-        release: &Release,
-        columns: &[Column],
-        store: Option<&'static str>,
-        now: Timestamp,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let is_selected = self.selected.as_ref() == Some(&key(release));
-        let theme = cx.theme();
-        let (hover, active, quiet) = (theme.list_hover, theme.list_active, theme.muted_foreground);
-        let text = |text: String| div().truncate().child(text);
-        h_flex()
-            .id(("release", index))
-            .test_support()
-            .role(Role::Row)
-            .aria_label(match store {
-                Some(store) => format!("{}, {store}", release.name),
-                None => release.name.clone(),
-            })
-            .aria_selected(is_selected)
-            .flex_none()
-            .h(px(ROW_HEIGHT))
-            .w_full()
-            .px(px(EDGE))
-            .text_size(BODY)
-            .cursor_default()
-            .map(|this| {
-                if is_selected {
-                    this.bg(active)
-                } else {
-                    this.hover(|this| this.bg(hover))
-                }
-            })
-            .children(columns.iter().map(|column| {
-                let cell = column.cell();
-                match column {
-                    Column::Name => cell
-                        .gap_2()
-                        .child(text(release.name.clone()))
-                        .children(store.map(|store| caption(store, cx).flex_none())),
-                    Column::Namespace => cell
-                        .text_color(quiet)
-                        .child(text(release.namespace.clone())),
-                    Column::Chart => {
-                        cell.child(text(format!("{} {}", release.chart, release.chart_version)))
-                    }
-                    Column::AppVersion => {
-                        cell.child(text(release.app_version.clone().unwrap_or_default()))
-                    }
-                    Column::State => cell
-                        .gap_1p5()
-                        .child(state_shape(health(release), cx))
-                        .child(text(state(release))),
-                    Column::Revision => cell.child(release.revision.to_string()),
-                    Column::Updated => cell
-                        .text_color(quiet)
-                        .child(format::age(release.updated_at, now)),
-                }
-            }))
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.focus.focus(window, cx);
-                this.select(index, window, cx);
-            }))
     }
 
     fn render_content(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -430,23 +249,7 @@ impl ReleasesPage {
                 }
                 .into_any_element()
             }
-            Loaded::Ready(Releases { releases, hidden }) => {
-                let now = Timestamp::now();
-                let columns = self.columns(window, cx);
-                let place = |release: &Release| (release.namespace.clone(), release.name.clone());
-                let mut counts = HashMap::new();
-                for release in releases {
-                    *counts.entry(place(release)).or_insert(0) += 1;
-                }
-                let rows: Vec<_> = releases
-                    .iter()
-                    .enumerate()
-                    .map(|(index, release)| {
-                        let is_twin = counts[&place(release)] > 1;
-                        let store = is_twin.then(|| store_name(release.store));
-                        self.render_row(index, release, &columns, store, now, cx)
-                    })
-                    .collect();
+            Loaded::Ready(Releases { hidden, .. }) => {
                 let hidden = hidden.as_ref().map(|(store, error)| {
                     let text = hidden_text(*store, error);
                     let id = "hidden-releases";
@@ -463,11 +266,11 @@ impl ReleasesPage {
                     .size_full()
                     .child(measure)
                     .children(hidden)
-                    .child(Self::render_header(&columns, cx))
-                    .child(div().flex_1().min_h_0().child(scroll_area(
-                        "releases-list",
-                        &self.scroll,
-                        |area| area.flex().flex_col().children(rows),
+                    .child(div().flex_1().min_h_0().child(data_table::table(
+                        &self.table,
+                        "Helm releases",
+                        window,
+                        cx,
                     )))
                     .into_any_element()
             }
@@ -477,20 +280,13 @@ impl ReleasesPage {
 
 impl Render for ReleasesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_columns(window, cx);
         let count = self.items().len();
         let list = v_flex()
             .key_context(LIST_CONTEXT)
-            .track_focus(&self.focus)
+            .when(count == 0, |this| this.track_focus(&self.focus))
             .size_full()
             .bg(cx.theme().background)
-            .on_action(cx.listener(|this, _: &SelectNext, window, cx| this.step(1, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, window, cx| {
-                this.step(-1, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SelectFirst, window, cx| this.select(0, window, cx)))
-            .on_action(cx.listener(|this, _: &SelectLast, window, cx| {
-                this.select(this.items().len().saturating_sub(1), window, cx);
-            }))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.show_details(window, cx)))
             .child(
                 h_flex()

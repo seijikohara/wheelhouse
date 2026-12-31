@@ -5,6 +5,7 @@ mod table;
 
 use std::{
     collections::HashMap,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -13,16 +14,22 @@ use futures_util::StreamExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    UniformListScrollHandle, Window,
+    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    base::{
+        SelectionChange,
+        actions::{SelectDown, SelectUp},
+    },
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        input::{Input, InputEvent, InputState},
+        input::{Input, InputEvent, InputState, SelectAll},
+        table::{TableEvent, TableState},
         v_flex,
     },
-    div, px,
+    div,
+    prelude::FluentBuilder as _,
+    px,
 };
 use jiff::Timestamp;
 use wheelhouse_core::{
@@ -32,28 +39,26 @@ use wheelhouse_core::{
 use wheelhouse_insight::{Health, Summary, summarize};
 
 pub(super) use self::table::fit;
-use self::table::{Entry, Layout, ListColumn, Load, Sort, Value};
+use self::{
+    rows::Rows,
+    table::{Entry, Layout, ListColumn, Load, Sort, Value},
+};
 use crate::{
-    actions::{
-        Confirm, CopyNames, Delete, ExtendNext, ExtendPrevious, LIST_CONTEXT, PageDown, PageUp,
-        SelectAllRows, SelectFirst, SelectLast, SelectNext, SelectPrevious, ShowObjectCommands,
-    },
+    actions::{Confirm, CopyNames, Delete, LIST_CONTEXT, ShowObjectCommands},
     assets::IconName,
     format,
     model::{ClusterModel, KindId, kinds::plural},
     theme::TITLE,
     ui::{
+        data_table,
         elements::{
-            caption, copy, empty, empty_actions, explained, icon_button, interruption, plain,
-            reading, state_shape,
+            caption, copy, empty, empty_actions, explained, icon_button, interruption,
+            measure_width, plain, reading, state_shape,
         },
         object_commands::{self, ObjectCommand},
-        selection::Selection,
     },
 };
 
-/// The number of rows that the page keys move.
-const PAGE: isize = 20;
 /// The time for which a changed row has another color.
 const CHANGE_TIME: Duration = Duration::from_millis(800);
 const SEARCH_WIDTH: f32 = 220.;
@@ -85,21 +90,28 @@ pub struct ListPage {
     rows: Collection<Row>,
     derived: HashMap<ObjectKey, Derived>,
     entries: Vec<Entry>,
-    shown: Vec<Entry>,
+    shown: Rc<[Entry]>,
+    /// All columns, also those that do not fit.
     columns: Vec<ListColumn>,
     layout: Layout,
     /// The width of the list at the previous drawing.
     width: Pixels,
+    /// The width and the size of the text that the visible columns fit.
+    fitted: (Pixels, Pixels),
     sort: Option<Sort>,
     health: Option<Health>,
     search: Entity<InputState>,
-    selection: Selection<ObjectKey>,
-    /// The times of the latest changes, for the color of the rows.
-    changed_at: HashMap<ObjectKey, Instant>,
+    table: Entity<TableState<Rows>>,
+    /// The number of selected rows after the latest change of the selection.
+    selected_count: usize,
+    /// The position of the selected row that disappeared.
+    gap: Option<usize>,
+    /// Whether the app changes the selection, and not the user.
+    is_quiet: bool,
     /// The time of the last contact, if the connection is interrupted.
     interrupted_at: Option<Timestamp>,
+    /// The focus of the table. The page keeps it while the list has no rows.
     focus: FocusHandle,
-    scroll: UniformListScrollHandle,
     _watch: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -121,13 +133,22 @@ impl ListPage {
     ) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search a name or app=web"));
+        let rows = Rows::new(cx.weak_entity(), model.clone(), window);
+        let table =
+            cx.new(|cx| data_table::state(TableState::new(rows, window, cx)).multiple(true));
+        let selection = table.read(cx).selection_events().clone();
         let subscriptions = vec![
+            cx.subscribe(&table, |this, _, event, cx| this.handle_table(event, cx)),
+            cx.subscribe(&selection, |this, _, _: &SelectionChange, cx| {
+                this.remember_selection(cx);
+            }),
             cx.observe(&model, |this, _, cx| this.rebuild(cx)),
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => this.arrange(cx),
                 InputEvent::PressEnter { .. } => {
                     this.focus.focus(window, cx);
-                    this.step(0, false, cx);
+                    let row = this.table.read(cx).selected_row().unwrap_or(0);
+                    this.select_row(row, cx);
                 }
                 _ => {}
             }),
@@ -139,18 +160,20 @@ impl ListPage {
             rows: Collection::default(),
             derived: HashMap::new(),
             entries: Vec::new(),
-            shown: Vec::new(),
+            shown: Rc::default(),
             columns: Vec::new(),
             layout: Layout::default(),
             width: px(0.),
+            fitted: (px(0.), window.rem_size()),
             sort: None,
             health: None,
             search,
-            selection: Selection::default(),
-            changed_at: HashMap::new(),
+            focus: table.focus_handle(cx),
+            table,
+            selected_count: 0,
+            gap: None,
+            is_quiet: false,
             interrupted_at: None,
-            focus: cx.focus_handle(),
-            scroll: UniformListScrollHandle::new(),
             _watch: None,
             _subscriptions: subscriptions,
         };
@@ -171,7 +194,6 @@ impl ListPage {
         let mut updates = api.watch_table(&self.resource, &model.query());
         self.rows = Collection::default();
         self.derived.clear();
-        self.changed_at.clear();
         self.interrupted_at = None;
         self._watch = Some(cx.spawn(async move |this, cx| {
             while let Some(update) = updates.next().await {
@@ -186,10 +208,12 @@ impl ListPage {
     fn apply(&mut self, update: Update<Row>, cx: &mut Context<Self>) {
         if *self.rows.state() == WatchState::Live {
             let now = Instant::now();
-            self.changed_at
-                .retain(|_, time| now.duration_since(*time) < CHANGE_TIME);
             let keys = update.changed.iter().map(|row| (row.key.clone(), now));
-            self.changed_at.extend(keys);
+            self.table.update(cx, |table, _| {
+                let changed_at = &mut table.delegate_mut().changed_at;
+                changed_at.retain(|_, time| now.duration_since(*time) < CHANGE_TIME);
+                changed_at.extend(keys);
+            });
         }
         match update.state {
             WatchState::Interrupted(_) => {
@@ -254,11 +278,11 @@ impl ListPage {
                     load,
                 })
             });
-            entries.push(Entry {
-                row: row.clone(),
-                summary: value.as_ref().and_then(|value| value.summary.clone()),
-                load: value.as_ref().and_then(|value| value.load),
-            });
+            entries.push(Entry::new(
+                row.clone(),
+                value.as_ref().and_then(|value| value.summary.clone()),
+                value.as_ref().and_then(|value| value.load),
+            ));
             if let Some(value) = value {
                 derived.insert(row.key.clone(), value);
             }
@@ -281,12 +305,53 @@ impl ListPage {
 
     /// Applies the search, the state, and the order.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        let previous = table::keys(&self.shown);
         let query = self.search.read(cx).value().to_string();
-        self.shown = table::arrange(&self.entries, &query, self.health, self.sort);
+        self.shown = table::arrange(&self.entries, &query, self.health, self.sort).into();
         self.columns = table::columns(self.rows.columns(), &self.entries, self.layout);
-        let order = table::keys(&self.shown);
-        self.selection.update(&previous, &order);
+        let previous = self.table.read(cx).selected_row();
+        let (shown, sort, columns) = (self.shown.clone(), self.sort, self.fitting_columns());
+        data_table::update(&self.table, cx, |rows| {
+            rows.shown = shown;
+            rows.sort = sort;
+            rows.columns = columns;
+        });
+        // A new watch starts without rows, and the selected ones return.
+        if *self.rows.state() == WatchState::Live {
+            self.forget_missing(previous, cx);
+        }
+        cx.notify();
+    }
+
+    /// Removes the rows that disappeared from the selection. A row that returns under the
+    /// same name can be another object, and must not be selected without the user.
+    fn forget_missing(&mut self, previous: Option<usize>, cx: &mut Context<Self>) {
+        let selected = self.table.read(cx).selected_rows(cx);
+        if selected.len() < self.selected_count {
+            if selected.is_empty() {
+                self.gap = previous;
+            }
+            self.change_quietly(|this, cx| this.select_rows(selected, cx), cx);
+        }
+    }
+
+    /// Returns the columns that fit into the width of the list.
+    fn fitting_columns(&self) -> Vec<ListColumn> {
+        let (width, text_size) = self.fitted;
+        if width == px(0.) {
+            return self.columns.clone();
+        }
+        let width = (width - data_table::EDGES) / text_size;
+        table::fitting(&self.columns, &self.entries, width)
+    }
+
+    /// Selects the columns again after a change of the width or of the size of the text.
+    fn fit_columns(&mut self, fitted: (Pixels, Pixels), cx: &mut Context<Self>) {
+        self.fitted = fitted;
+        let columns = self.fitting_columns();
+        data_table::update(&self.table, cx, |rows| {
+            rows.columns = columns;
+            rows.text_size = fitted.1;
+        });
         cx.notify();
     }
 
@@ -319,6 +384,12 @@ impl ListPage {
         names.collect()
     }
 
+    /// Returns the row with the open menu.
+    #[cfg(test)]
+    pub fn marked_row(&self, cx: &App) -> Option<usize> {
+        self.table.read(cx).right_clicked_row()
+    }
+
     fn reference(&self, key: &ObjectKey) -> ObjectRef {
         ObjectRef {
             resource: self.resource.clone(),
@@ -327,48 +398,102 @@ impl ListPage {
     }
 
     /// Returns the selected objects in the order of the list.
-    pub fn selected(&self) -> Vec<ObjectRef> {
-        let order = table::keys(&self.shown);
-        let keys = self.selection.in_order(&order);
-        keys.iter().map(|key| self.reference(key)).collect()
+    pub fn selected(&self, cx: &App) -> Vec<ObjectRef> {
+        let rows = self.table.read(cx).selected_rows(cx);
+        rows.into_iter()
+            .filter_map(|row| Some(self.reference(&self.shown.get(row)?.row.key)))
+            .collect()
     }
 
-    /// Selects one object, and scrolls to it.
+    /// Selects one object, and scrolls to it. The list does not tell the window.
     pub fn select(&mut self, key: &ObjectKey, cx: &mut Context<Self>) {
-        self.selection.select(key.clone());
-        self.reveal_cursor();
-        cx.notify();
+        let row = self.shown.iter().position(|entry| entry.row.key == *key);
+        self.change_quietly(
+            |this, cx| match row {
+                Some(row) => this.select_row(row, cx),
+                None => this.select_rows(Vec::new(), cx),
+            },
+            cx,
+        );
     }
 
-    fn reveal_cursor(&self) {
-        let cursor = self.selection.cursor();
-        let position = self
-            .shown
-            .iter()
-            .position(|entry| Some(&entry.row.key) == cursor);
-        if let Some(position) = position {
-            self.scroll
-                .scroll_to_item(position, ScrollStrategy::Nearest);
+    fn select_row(&mut self, row: usize, cx: &mut Context<Self>) {
+        if row >= self.shown.len() {
+            return;
+        }
+        self.table.update(cx, |table, cx| {
+            table.set_selected_row(row, cx);
+            table
+                .vertical_scroll_handle
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        });
+    }
+
+    /// Selects rows. The row that the keyboard moves stays the same if it is one of them.
+    fn select_rows(&mut self, mut rows: Vec<usize>, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            // The table moves the last one with the keyboard.
+            if let Some(lead) = table.selected_row()
+                && let Some(position) = rows.iter().position(|row| *row == lead)
+            {
+                rows.remove(position);
+                rows.push(lead);
+            }
+            table.set_selected_rows(rows, cx);
+        });
+    }
+
+    /// Changes the selection without an event for the window.
+    fn change_quietly(
+        &mut self,
+        change: impl FnOnce(&mut Self, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
+        self.is_quiet = true;
+        change(self, cx);
+        // The events of the table arrive before.
+        let list = cx.entity();
+        cx.defer(move |cx| list.update(cx, |this, _| this.is_quiet = false));
+    }
+
+    fn handle_table(&mut self, event: &TableEvent, cx: &mut Context<Self>) {
+        match event {
+            TableEvent::SelectRow(_) if !self.is_quiet => {
+                self.gap = None;
+                if let [object] = self.selected(cx).as_slice() {
+                    cx.emit(ListEvent::Selected(object.clone()));
+                }
+            }
+            TableEvent::DoubleClickedRow(_) => self.open(cx),
+            _ => {}
         }
     }
 
-    fn step(&mut self, distance: isize, extends: bool, cx: &mut Context<Self>) {
-        let order = table::keys(&self.shown);
-        self.selection.step(distance, extends, &order);
-        self.reveal_cursor();
-        self.announce(cx);
+    /// Keeps the selected objects for the menu of the table.
+    fn remember_selection(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected(cx);
+        if *self.rows.state() == WatchState::Live {
+            self.selected_count = selected.len();
+        }
+        self.table
+            .update(cx, |table, _| table.delegate_mut().selected = selected);
+        cx.notify();
     }
 
-    fn announce(&self, cx: &mut Context<Self>) {
-        if let [object] = self.selected().as_slice() {
-            cx.emit(ListEvent::Selected(object.clone()));
-        }
-        cx.notify();
+    /// Continues at the position of a row that disappeared. Returns whether there is one.
+    fn resume(&mut self, cx: &mut Context<Self>) -> bool {
+        let position = self.gap.take();
+        let Some((position, last)) = position.zip(self.shown.len().checked_sub(1)) else {
+            return false;
+        };
+        self.select_row(position.min(last), cx);
+        true
     }
 
     fn open(&self, cx: &mut Context<Self>) {
-        if let Some(key) = self.selection.cursor() {
-            cx.emit(ListEvent::Opened(self.reference(key)));
+        let row = self.table.read(cx).selected_row();
+        if let Some(entry) = row.and_then(|row| self.shown.get(row)) {
+            cx.emit(ListEvent::Opened(self.reference(&entry.row.key)));
         }
     }
 
@@ -507,6 +632,39 @@ impl ListPage {
         ))
     }
 
+    fn render_table(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let measure = measure_width(
+            cx.entity(),
+            |list| list.width,
+            |list, width| list.width = width,
+        );
+        div()
+            .relative()
+            .size_full()
+            .child(measure)
+            // GPUI Kit would also select the objects that arrive later.
+            .capture_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                cx.stop_propagation();
+                this.select_rows((0..this.shown.len()).collect(), cx);
+            }))
+            .capture_action(cx.listener(|this, _: &SelectDown, _, cx| {
+                if this.resume(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &SelectUp, _, cx| {
+                if this.resume(cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .child(data_table::table(
+                &self.table,
+                plural(&self.resource),
+                window,
+                cx,
+            ))
+    }
+
     /// Shows why the list has no rows.
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let names = plural(&self.resource);
@@ -553,7 +711,7 @@ impl ListPage {
 
     fn copy_names(&self, window: &mut Window, cx: &mut Context<Self>) {
         let names: Vec<String> = self
-            .selected()
+            .selected(cx)
             .iter()
             .map(|object| object.name().to_owned())
             .collect();
@@ -576,42 +734,31 @@ impl Render for ListPage {
         };
         let interruption =
             interruption.map(|error| self.render_interruption(&error, cx).into_any_element());
-        let content = if self.shown.is_empty() {
+        let fitted = (self.width, window.rem_size());
+        if self.fitted != fitted {
+            let list = cx.entity();
+            cx.defer(move |cx| list.update(cx, |this, cx| this.fit_columns(fitted, cx)));
+        }
+        let is_empty = self.shown.is_empty();
+        let content = if is_empty {
             self.render_empty(cx)
         } else {
-            self.render_rows(window, cx).into_any_element()
+            self.render_table(window, cx).into_any_element()
         };
         v_flex()
             .key_context(LIST_CONTEXT)
-            .track_focus(&self.focus)
+            .when(is_empty, |this| this.track_focus(&self.focus))
             .size_full()
             .bg(cx.theme().background)
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, false, cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, false, cx)))
-            .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.step(1, true, cx)))
-            .on_action(cx.listener(|this, _: &ExtendPrevious, _, cx| this.step(-1, true, cx)))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.step(PAGE, false, cx)))
-            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.step(-PAGE, false, cx)))
-            .on_action(cx.listener(|this, _: &SelectFirst, _, cx| {
-                this.step(-(this.shown.len() as isize), false, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SelectLast, _, cx| {
-                this.step(this.shown.len() as isize, false, cx);
-            }))
-            .on_action(cx.listener(|this, _: &SelectAllRows, _, cx| {
-                let order = table::keys(&this.shown);
-                this.selection.select_all(&order);
-                cx.notify();
-            }))
             .on_action(cx.listener(|this, _: &Confirm, _, cx| this.open(cx)))
             .on_action(cx.listener(|this, _: &CopyNames, window, cx| {
                 this.copy_names(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ShowObjectCommands, window, cx| {
-                object_commands::choose(&this.model, &this.selected(), window, cx);
+                object_commands::choose(&this.model, &this.selected(cx), window, cx);
             }))
             .on_action(cx.listener(|this, _: &Delete, window, cx| {
-                ObjectCommand::Delete.run(&this.model, &this.selected(), window, cx);
+                ObjectCommand::Delete.run(&this.model, &this.selected(cx), window, cx);
             }))
             .child(self.render_toolbar(cx))
             .children(interruption)

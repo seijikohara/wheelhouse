@@ -8,7 +8,7 @@ use std::{
 
 use gpui_kit::SharedString;
 use jiff::Timestamp;
-use wheelhouse_core::{Amounts, Cell, Column, ColumnKind, ObjectKey, Row};
+use wheelhouse_core::{Amounts, Cell, Column, ColumnKind, Row};
 use wheelhouse_insight::{Health, Summary};
 
 use crate::format;
@@ -65,6 +65,8 @@ impl Value {
 /// A row of the list with everything that the app adds.
 #[derive(Clone, Debug)]
 pub struct Entry {
+    /// The namespace and the name, which identify the row in the table.
+    pub id: SharedString,
     pub row: Arc<Row>,
     pub summary: Option<Summary>,
     pub load: Option<Load>,
@@ -81,6 +83,16 @@ pub struct Load {
 }
 
 impl Entry {
+    pub fn new(row: Arc<Row>, summary: Option<Summary>, load: Option<Load>) -> Self {
+        let namespace = row.key.namespace.as_deref().unwrap_or_default();
+        Self {
+            id: format!("{namespace}/{}", row.key.name).into(),
+            row,
+            summary,
+            load,
+        }
+    }
+
     pub fn health(&self) -> Health {
         self.summary
             .as_ref()
@@ -399,13 +411,10 @@ pub fn healths(entries: &[Entry]) -> Vec<(Health, usize)> {
         .collect()
 }
 
-/// Returns the names of the entries in their order.
-pub fn keys(entries: &[Entry]) -> Vec<ObjectKey> {
-    entries.iter().map(|entry| entry.row.key.clone()).collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use wheelhouse_core::ObjectKey;
+
     use super::*;
 
     fn row(name: &str, cells: Vec<Cell>, labels: &[(&str, &str)]) -> Arc<Row> {
@@ -428,18 +437,16 @@ mod tests {
     }
 
     fn entry(name: &str, health: Health) -> Entry {
-        Entry {
-            row: row(
-                name,
-                vec![Cell::Number(1.)],
-                &[("app.example.com/name", "web")],
-            ),
-            summary: Some(Summary {
-                text: "Runs".to_owned(),
-                health,
-            }),
-            load: None,
-        }
+        let labels = [("app.example.com/name", "web")];
+        let summary = Summary {
+            text: "Runs".to_owned(),
+            health,
+        };
+        Entry::new(
+            row(name, vec![Cell::Number(1.)], &labels),
+            Some(summary),
+            None,
+        )
     }
 
     fn names(entries: &[Entry]) -> Vec<&str> {

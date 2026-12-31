@@ -1,6 +1,7 @@
 //! Tests of the window with invented clusters.
 
 mod failures;
+mod list;
 mod settings;
 mod sidebar;
 mod small_window;
@@ -10,8 +11,8 @@ mod tabs;
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, MouseButton, TestAppContext,
-    VisualTestContext, Window,
+    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, MouseButton, Role,
+    TestAppContext, VisualTestContext, Window,
     base::Root,
     point, px, size,
     test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _},
@@ -1329,6 +1330,20 @@ fn an_upgrade_explains_its_problems(cx: &mut TestAppContext) {
     assert!(!app.has("review-upgrade"));
 }
 
+impl TestApp<'_> {
+    /// Returns the content of the first cell of a release for VoiceOver.
+    fn release_name(&mut self, row: usize) -> String {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                let row = window.within(("release", row));
+                let cells = row.find_all_by_role(Role::Cell);
+                cells[0].label().unwrap_or_default().to_owned()
+            })
+            .unwrap()
+    }
+}
+
 #[gpui_kit::test]
 fn the_releases_of_both_stores_are_in_the_list(cx: &mut TestAppContext) {
     let open = |forbidden: Option<&'static str>, cx: &mut TestAppContext| {
@@ -1347,7 +1362,7 @@ fn the_releases_of_both_stores_are_in_the_list(cx: &mut TestAppContext) {
         app.press("cmd-6");
         let mut shown = Vec::new();
         while app.has(("release", shown.len())) {
-            shown.push(app.shown_in(("release", shown.len())));
+            shown.push(app.release_name(shown.len()));
         }
         let hidden = app
             .has("hidden-releases")
@@ -1379,7 +1394,7 @@ fn the_releases_with_one_name_are_separate(cx: &mut TestAppContext) {
     app.engine.staging.copy_release("search");
     // The last row is the release in the ConfigMaps.
     app.open_upgrade("https://charts.example.com");
-    let shown = [0_usize, 1, 2, 3].map(|index| app.shown_in(("release", index)));
+    let shown = [0, 1, 2, 3].map(|index| app.release_name(index));
     assert_eq!(
         shown,
         [
@@ -1603,6 +1618,8 @@ fn only_one_namespace_goes_at_a_time(cx: &mut TestAppContext) {
     app.press("tab");
     app.press("enter");
     assert!(app.calls().iter().all(|call| !call.starts_with("delete")));
+    // The Tab key moves the focus from the message back to the window.
+    app.press("tab");
     let types = [
         resource("Namespace"),
         ResourceType::cluster_wide(
@@ -2171,7 +2188,7 @@ fn another_row_does_not_discard_the_edited_yaml(cx: &mut TestAppContext) {
     app.edit_yaml();
     let selected = |app: &TestApp<'_>| {
         app.cluster().read_with(app.cx, |cluster, cx| {
-            let selected = cluster.list().unwrap().read(cx).selected();
+            let selected = cluster.list().unwrap().read(cx).selected(cx);
             selected.first().map(|object| object.name().to_owned())
         })
     };
