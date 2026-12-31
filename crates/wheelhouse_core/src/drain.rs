@@ -12,7 +12,7 @@ use tokio::time::sleep;
 use crate::{
     Change, Control, Error, ReviewedChange,
     changes::perform,
-    check::Check,
+    check::{Check, check_all},
     connection::Connection,
     object::Object,
     request::Call,
@@ -64,10 +64,6 @@ pub struct DrainPod {
 pub struct DrainPlan {
     /// The pods. The pods of daemon sets and the pods that the node itself starts stay.
     pub pods: Vec<DrainPod>,
-    /// The answers of the API server to the evictions, in the order of the pods. The API
-    /// server checks each eviction alone, so a disruption budget can allow each of them,
-    /// but not all at the same time.
-    pub checks: Vec<Check>,
     pub(crate) node: Object,
 }
 
@@ -102,12 +98,15 @@ pub(crate) async fn plan(connection: &Connection, node: &str) -> Result<DrainPla
     let node = ObjectRef::new(ResourceType::nodes(), None, node);
     let node = connection.object(&node).await?;
     let pods = pods_to_drain(connection, node.name()).await?;
-    let checks = stream::iter(&pods)
-        .map(|pod| check_eviction(connection, pod))
-        .buffered(PARALLEL_EVICTIONS)
-        .collect()
-        .await;
-    Ok(DrainPlan { pods, checks, node })
+    Ok(DrainPlan { pods, node })
+}
+
+/// Checks the eviction of each pod of a plan.
+pub(crate) async fn check_evictions(connection: &Connection, plan: &DrainPlan) -> Vec<Check> {
+    check_all(&plan.pods, async |pod| {
+        check_eviction(connection, pod).await
+    })
+    .await
 }
 
 /// Checks the permission, the disruption budgets, and the admission of an eviction.
@@ -436,7 +435,7 @@ mod tests {
     }
 
     /// Starts a cluster with one pod on a node. `reply` gets each request with the
-    /// number of equal requests before it. A check of an eviction does not count.
+    /// number of equal requests before it.
     fn serve(reply: impl Fn(&Request, usize) -> Reply + Send + Sync + 'static) -> FakeServer {
         const NODE: &str = "/api/v1/nodes/node-a";
         const PODS: &str = "/api/v1/pods";
@@ -448,10 +447,6 @@ mod tests {
                          "status": {"phase": "Running"}});
         let state = Mutex::new((HashMap::new(), vec![pod]));
         FakeServer::start(move |request, answer| {
-            if request.query == "dryRun=All" {
-                let status = json!({"kind": "Status", "status": "Success"});
-                return answer.json(200, &status);
-            }
             let mut state = state.lock().unwrap();
             let (counts, pods) = &mut *state;
             let kind = (request.method.clone(), request.path.clone());
@@ -509,8 +504,7 @@ mod tests {
         assert_eq!(last, Some(done));
         let requests = server.requests();
         let count = |method: &str| requests.iter().filter(|it| it.method == method).count();
-        // The first request with POST is the check of the plan.
-        assert_eq!((count("PATCH"), count("POST")), (2, 3));
+        assert_eq!((count("PATCH"), count("POST")), (2, 2));
     }
 
     #[test]
@@ -539,10 +533,11 @@ mod tests {
         let cluster = server.connect();
         // The protection allows a question.
         cluster.set_protected(true);
-        let plan = cluster.pods_to_drain("node-a", &Control::default());
+        let control = Control::default();
+        let plan = cluster.pods_to_drain("node-a", &control).unwrap();
         let reason = "the reason".to_owned();
         assert_eq!(
-            plan.unwrap().checks,
+            cluster.check_evictions(&plan, &control).unwrap(),
             [
                 Check::Refused(Error::Rejected {
                     code: 429,

@@ -547,8 +547,18 @@ impl Render for ReviewDialog {
             _ => None,
         };
         let failure = failure.map(|failure| self.render_failure(failure, cx));
-        let checking = matches!(self.preview, Preview::Waiting)
-            .then(|| caption("The cluster checks the change…", cx));
+        // The user can confirm a drain while the cluster still checks it.
+        let is_checking = matches!(self.preview, Preview::Waiting)
+            || (self.question.is_checking() && !self.is_working());
+        let checking = is_checking.then(|| {
+            let text = "The cluster checks the change…";
+            div()
+                .id("checking")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(text)
+                .child(caption(text, cx))
+        });
         let progress = match &self.state {
             State::Working(Some(progress)) => Some(self.render_progress(progress, cx)),
             _ => None,

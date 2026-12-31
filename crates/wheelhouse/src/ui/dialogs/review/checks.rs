@@ -90,12 +90,13 @@ impl ReviewDialog {
             (
                 Question::Drain {
                     plan: Some(Ok(plan)),
+                    checks,
                     ..
                 },
                 _,
             ) => {
                 let names = plan.pods.iter().map(|pod| pod_text(&pod.pod));
-                Answers::new("eviction", names.zip(&plan.checks))
+                Answers::new("eviction", names.zip(checks.iter().flatten()))
             }
             (_, Preview::Ready(reviewed)) => {
                 let checks = reviewed.iter().map(|reviewed: &ReviewedChange| {

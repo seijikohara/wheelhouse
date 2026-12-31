@@ -17,8 +17,9 @@ impl ReviewedChange {
     }
 
     /// Adds the answer of an invented cluster to a deletion.
-    pub fn with_invented_check(self, check: Check) -> Self {
-        self.with_check(check)
+    pub fn with_invented_check(mut self, check: Check) -> Self {
+        self.check = check;
+        self
     }
 }
 
@@ -60,7 +61,6 @@ impl DrainPlan {
     pub fn invented(node: &str, pods: Vec<DrainPod>) -> Self {
         let node = json!({"apiVersion": "v1", "kind": "Node", "metadata": {"name": node}});
         Self {
-            checks: vec![Check::Accepted; pods.len()],
             pods,
             node: Object::new(node).expect("the node has a type"),
         }

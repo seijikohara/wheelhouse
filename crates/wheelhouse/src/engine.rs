@@ -8,11 +8,12 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use futures_util::{StreamExt as _, stream::BoxStream};
 use jiff::Timestamp;
 use wheelhouse_core::{
-    Action, Change, Changed, Cluster, ClusterVersion, Context, Control, DebugOptions, DrainOptions,
-    DrainPlan, DrainProgress, Error, Event, ForwardStatus, KubeconfigSource, LogQuery, LogUpdate,
-    Measurement, Namespaces, Object, ObjectRef, Permissions, Query, Release, ReleaseContent,
-    ReleaseUpgrade, Releases, Resource, ResourceType, ReviewedChange, ReviewedUpgrade, Revision,
-    Row, Shell, ShellEnvironment, ShellEvent, ShellOptions, Update, WindowSize,
+    Action, Change, Changed, Check, Cluster, ClusterVersion, Context, Control, DebugOptions,
+    DrainOptions, DrainPlan, DrainProgress, Error, Event, ForwardStatus, KubeconfigSource,
+    LogQuery, LogUpdate, Measurement, Namespaces, Object, ObjectRef, Permissions, Query, Release,
+    ReleaseContent, ReleaseUpgrade, Releases, Resource, ResourceType, ReviewedChange,
+    ReviewedUpgrade, Revision, Row, Shell, ShellEnvironment, ShellEvent, ShellOptions, Update,
+    WindowSize,
 };
 
 /// A stream that ends its work on drop.
@@ -94,10 +95,17 @@ pub trait Api: Send + Sync + 'static {
         control: &Control,
     ) -> Result<(SocketAddr, Stream<ForwardStatus>), Error>;
     fn events(&self, object: &Object, control: &Control) -> Result<Vec<Event>, Error>;
-    fn preview(&self, change: &Change, control: &Control) -> Result<ReviewedChange, Error>;
+    /// Returns the effect of each change in the same order.
+    fn preview(
+        &self,
+        changes: &[Change],
+        control: &Control,
+    ) -> Result<Vec<Result<ReviewedChange, Error>>, Error>;
     fn perform(&self, reviewed: &ReviewedChange, control: &Control) -> Result<Vec<Changed>, Error>;
     fn revisions(&self, object: &ObjectRef, control: &Control) -> Result<Vec<Revision>, Error>;
     fn pods_to_drain(&self, node: &str, control: &Control) -> Result<DrainPlan, Error>;
+    /// Returns the answer to the eviction of each pod in the same order.
+    fn check_evictions(&self, plan: &DrainPlan, control: &Control) -> Result<Vec<Check>, Error>;
     fn drain(
         &self,
         plan: &DrainPlan,
@@ -272,8 +280,12 @@ impl Api for Cluster {
         self.events(object, control)
     }
 
-    fn preview(&self, change: &Change, control: &Control) -> Result<ReviewedChange, Error> {
-        self.preview(change, control)
+    fn preview(
+        &self,
+        changes: &[Change],
+        control: &Control,
+    ) -> Result<Vec<Result<ReviewedChange, Error>>, Error> {
+        self.preview_all(changes, control)
     }
 
     fn perform(&self, reviewed: &ReviewedChange, control: &Control) -> Result<Vec<Changed>, Error> {
@@ -286,6 +298,10 @@ impl Api for Cluster {
 
     fn pods_to_drain(&self, node: &str, control: &Control) -> Result<DrainPlan, Error> {
         self.pods_to_drain(node, control)
+    }
+
+    fn check_evictions(&self, plan: &DrainPlan, control: &Control) -> Result<Vec<Check>, Error> {
+        self.check_evictions(plan, control)
     }
 
     fn drain(

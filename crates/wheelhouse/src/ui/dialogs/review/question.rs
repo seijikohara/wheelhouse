@@ -7,7 +7,7 @@ use gpui_kit::{
     component::input::{InputState, TextareaState},
 };
 use wheelhouse_core::{
-    Changed, Control, DrainOptions, DrainPlan, Error, Object, ObjectRef, Revision,
+    Changed, Check, Control, DrainOptions, DrainPlan, Error, Object, ObjectRef, Revision,
 };
 
 use crate::{
@@ -36,6 +36,9 @@ pub enum Question {
     Drain {
         node: String,
         plan: Option<Result<DrainPlan, Error>>,
+        /// The answers of the cluster to the evictions, in the order of the pods. `None`
+        /// means that they are not known yet.
+        checks: Option<Vec<Check>>,
         options: DrainOptions,
     },
     /// A value of a config map or a secret.
@@ -57,7 +60,11 @@ pub enum Question {
 pub enum Answer {
     Revisions(Result<Vec<Revision>, Error>),
     Plan(Result<DrainPlan, Error>),
+    Checks(Result<Vec<Check>, Error>),
 }
+
+/// Reads the values of a question.
+pub(super) type Load = Box<dyn FnOnce(&Control) -> Answer + Send + 'static>;
 
 impl Question {
     pub fn scale(object: ObjectRef, current: u32, window: &mut Window, cx: &mut App) -> Self {
@@ -80,6 +87,7 @@ impl Question {
         Self::Drain {
             node: node.to_owned(),
             plan: None,
+            checks: None,
             options: DrainOptions::default(),
         }
     }
@@ -168,26 +176,45 @@ impl Question {
         matches!(self, Self::Scale { .. } | Self::Key { .. })
     }
 
-    /// Returns the work that reads the values of the question.
-    pub(super) fn load(
-        &self,
-        api: Arc<dyn Api>,
-    ) -> Option<Box<dyn FnOnce() -> Answer + Send + 'static>> {
+    /// Returns the work that reads the next missing values of the question. The user can
+    /// confirm a drain before the cluster answered all checks.
+    pub(super) fn load(&self, api: Arc<dyn Api>) -> Option<Load> {
         match self {
-            Self::RollBack { object, .. } => {
+            Self::RollBack {
+                object,
+                revisions: None,
+                ..
+            } => {
                 let object = object.clone();
-                Some(Box::new(move || {
-                    Answer::Revisions(api.revisions(&object, &Control::default()))
+                Some(Box::new(move |control| {
+                    Answer::Revisions(api.revisions(&object, control))
                 }))
             }
-            Self::Drain { node, .. } => {
+            Self::Drain {
+                node, plan: None, ..
+            } => {
                 let node = node.clone();
-                Some(Box::new(move || {
-                    Answer::Plan(api.pods_to_drain(&node, &Control::default()))
+                Some(Box::new(move |control| {
+                    Answer::Plan(api.pods_to_drain(&node, control))
+                }))
+            }
+            Self::Drain {
+                plan: Some(Ok(plan)),
+                ..
+            } if self.is_checking() => {
+                let plan = plan.clone();
+                Some(Box::new(move |control| {
+                    Answer::Checks(api.check_evictions(&plan, control))
                 }))
             }
             _ => None,
         }
+    }
+
+    /// Returns whether the answers of the cluster to the evictions are still missing.
+    pub(super) fn is_checking(&self) -> bool {
+        matches!(self, Self::Drain { plan: Some(Ok(plan)), checks: None, .. }
+            if !plan.pods.is_empty())
     }
 
     pub(super) fn receive(&mut self, answer: Answer) {
@@ -208,6 +235,18 @@ impl Question {
                 *revisions = Some(result);
             }
             (Self::Drain { plan, .. }, Answer::Plan(result)) => *plan = Some(result),
+            (
+                Self::Drain {
+                    plan: Some(Ok(plan)),
+                    checks,
+                    ..
+                },
+                Answer::Checks(result),
+            ) => {
+                *checks = Some(result.unwrap_or_else(|error| {
+                    vec![Check::Unavailable(error.to_string()); plan.pods.len()]
+                }));
+            }
             _ => {}
         }
     }
@@ -216,10 +255,17 @@ impl Question {
     /// the question needs new values. The user agrees to the losses of a drain only for the
     /// pods on the screen.
     pub(super) fn forget(&mut self) -> bool {
-        let Self::Drain { plan, options, .. } = self else {
+        let Self::Drain {
+            plan,
+            checks,
+            options,
+            ..
+        } = self
+        else {
             return false;
         };
         *plan = None;
+        *checks = None;
         *options = DrainOptions::default();
         true
     }
@@ -297,6 +343,32 @@ fn is_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::InventedEngine;
+
+    #[test]
+    fn a_drain_does_not_wait_for_the_checks() {
+        let engine = InventedEngine::default();
+        let api: Arc<dyn Api> = engine.staging;
+        let mut question = Question::drain("node-a");
+        let read = |question: &mut Question| {
+            let load = question.load(api.clone());
+            load.map(|load| question.receive(load(&Control::default())))
+        };
+        assert!(!question.is_checking());
+        assert_eq!(read(&mut question), Some(()));
+        // The pods are on the screen, and the button is active.
+        assert!(
+            matches!(&question, Question::Drain { plan: Some(Ok(plan)), .. }
+            if !plan.pods.is_empty())
+        );
+        assert!(question.is_checking() && question.is_complete());
+        assert_eq!(read(&mut question), Some(()));
+        assert!(!question.is_checking());
+        assert_eq!(read(&mut question), None);
+        assert!(question.forget());
+        assert_eq!(read(&mut question), Some(()));
+        assert!(question.is_checking());
+    }
 
     #[test]
     fn a_key_has_only_simple_characters() {

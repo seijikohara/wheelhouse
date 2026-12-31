@@ -575,6 +575,28 @@ fn a_deletion_shows_the_answer_of_the_cluster_for_each_object(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_closed_dialog_ends_the_checks(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let staging = app.engine.staging.clone();
+    for (command, object, closes) in [
+        (
+            ObjectCommand::Delete,
+            ("Deployment", "web"),
+            "cancel-change",
+        ),
+        (ObjectCommand::Drain, ("Node", "node-a"), "cancel-change"),
+        (ObjectCommand::Drain, ("Node", "node-a"), "perform"),
+    ] {
+        app.run(command, app.object(object.0, object.1));
+        assert!(!staging.has_ended_questions());
+        app.click(closes);
+        assert!(staging.has_ended_questions(), "{command:?}");
+        app.wait(Duration::from_secs(1));
+    }
+}
+
+#[gpui_kit::test]
 fn a_stopped_drain_tells_the_state_of_the_node(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("staging");

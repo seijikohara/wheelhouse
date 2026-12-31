@@ -1,6 +1,6 @@
 //! The entry point of the crate.
 
-use std::{fmt, net::SocketAddr, sync::Arc};
+use std::{fmt, net::SocketAddr, slice, sync::Arc};
 
 use jiff::Timestamp;
 use kube::api::AttachedProcess;
@@ -9,6 +9,7 @@ use crate::{
     Context, Control, Error, ShellEnvironment,
     access::{self, Action, Permissions},
     changes::{self, Change, Changed, ReviewedChange},
+    check::Check,
     collection::Update,
     connection::Connection,
     discovery::discover,
@@ -308,9 +309,28 @@ impl Cluster {
     /// Returns an error if the change is not valid or not permitted, or if it has a
     /// conflict.
     pub fn preview(&self, change: &Change, control: &Control) -> Result<ReviewedChange, Error> {
+        let mut previews = self.preview_all(slice::from_ref(change), control)?;
+        previews.remove(0)
+    }
+
+    /// Asks the API server for the effect of several changes at the same time, and changes
+    /// nothing. The result has the answers in the order of the changes. See
+    /// [`Self::preview`].
+    ///
+    /// The checks of all deletions have a common limit of 10 seconds. A deletion without
+    /// an answer then has [`Check::Unavailable`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `control` cancels the operation.
+    pub fn preview_all(
+        &self,
+        changes: &[Change],
+        control: &Control,
+    ) -> Result<Vec<Result<ReviewedChange, Error>>, Error> {
         let namespace = &self.context.namespace;
-        let preview = changes::preview(self.connection(), namespace, change);
-        self.run(control, preview)
+        let previews = changes::preview(self.connection(), namespace, changes);
+        self.run(control, async { Ok(previews.await) })
     }
 
     /// Runs a change that the user reviewed, and returns its effect. After a failure,
@@ -353,6 +373,25 @@ impl Cluster {
     /// Returns an error if the API server rejects the request.
     pub fn pods_to_drain(&self, node: &str, control: &Control) -> Result<DrainPlan, Error> {
         self.run(control, drain::plan(self.connection(), node))
+    }
+
+    /// Asks the API server whether it accepts the eviction of each pod of a plan, and
+    /// changes nothing. The result has the answers in the order of the pods.
+    ///
+    /// The API server checks each eviction alone, so a disruption budget can allow each of
+    /// them, but not all at the same time. The checks have a common limit of 10 seconds. A
+    /// pod without an answer then has [`Check::Unavailable`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `control` cancels the operation.
+    pub fn check_evictions(
+        &self,
+        plan: &DrainPlan,
+        control: &Control,
+    ) -> Result<Vec<Check>, Error> {
+        let checks = drain::check_evictions(self.connection(), plan);
+        self.run(control, async { Ok(checks.await) })
     }
 
     /// Forbids new pods on a node, and deletes the present ones. The function respects

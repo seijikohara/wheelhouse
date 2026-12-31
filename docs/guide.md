@@ -368,6 +368,7 @@ A deletion and a drain have their own rules, because the answer of the cluster c
 
 - **Refusal:** The dialog lists each refused object with its reason, such as a missing permission, a disruption budget, or an admission webhook. You can confirm the change anyway.
 - **No answer:** The text **The cluster did not check …** names the reason. One reason is an admission webhook without support for a dry run.
+- **Late answer:** The checks of all objects together take at most 10 seconds. You can then confirm the change without the missing answers.
 - **Objects of extension servers:** Wheelhouse does not ask for a check, because an extension server could delete the object during the check. If you cannot read the APIService of a custom type, the same rule applies.
 
 Wheelhouse changes only the objects that you reviewed.
@@ -452,6 +453,7 @@ To replace the value anyway, turn on **Take over the fields that other programs 
 ### Drain a node
 
 The dialog lists the pods that the drain stops, and the pods that the cluster does not evict now.
+The list of the pods appears first, and the answers of the cluster follow. You can start the drain before the answers.
 The cluster checks each pod alone. A disruption budget can thus allow each pod, but not all pods at the same time.
 A drain respects the disruption budgets. The dialog shows which budget makes it wait.
 You must allow two effects separately:

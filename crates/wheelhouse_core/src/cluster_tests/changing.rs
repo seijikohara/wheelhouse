@@ -479,8 +479,10 @@ fn a_drain_respects_the_disruption_budgets() {
         (test.get("pdb/guard")["status"]["currentHealthy"] == 2).then_some(())
     });
     let plan = || cluster.pods_to_drain(&node, &control).unwrap();
-    let DrainPlan { pods, checks, .. } = plan();
-    assert_eq!(pods.len(), 2);
+    let first = plan();
+    let checks = cluster.check_evictions(&first, &control).unwrap();
+    let DrainPlan { pods, .. } = first;
+    assert_eq!((pods.len(), checks.len()), (2, 2));
     for check in checks {
         assert!(
             matches!(&check, Check::Refused(error) if error.to_string().contains("guard")),

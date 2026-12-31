@@ -53,6 +53,20 @@ enum Preview {
     Failed(Error),
 }
 
+/// A request to the cluster for the dialog. The request ends when the dialog drops the
+/// value, because the dialog does not need the answer any more.
+struct Request {
+    control: Control,
+    _task: Task<()>,
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        // The end of the task does not end its work in the background.
+        self.control.cancel();
+    }
+}
+
 /// The progress of the change.
 enum State {
     Open,
@@ -98,7 +112,10 @@ struct ReviewDialog {
     pods: ScrollHandle,
     /// The position in the list of the pods that still run after a drain.
     remaining_pods: ScrollHandle,
-    _check: Option<Task<()>>,
+    /// Reads the values of the question.
+    load: Option<Request>,
+    /// Asks for the effect of the change.
+    check: Option<Request>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -271,7 +288,8 @@ impl ReviewDialog {
             cancel_focus: cx.focus_handle(),
             pods: ScrollHandle::new(),
             remaining_pods: ScrollHandle::new(),
-            _check: None,
+            load: None,
+            check: None,
             _subscriptions: subscriptions,
         };
         this.load(Duration::ZERO, cx);
@@ -313,7 +331,7 @@ impl ReviewDialog {
     fn leave(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let offer = this.update(cx, |this, _| {
             this.dialog = None;
-            this._check = None;
+            this.end_requests();
             Some((this.model.clone(), this.partial_deletion()?))
         });
         let Some((model, (title, deleted))) = offer else {
@@ -389,6 +407,12 @@ impl ReviewDialog {
         self.question.first_field(cx)
     }
 
+    /// Ends the requests whose answers the dialog does not need any more.
+    fn end_requests(&mut self) {
+        self.load = None;
+        self.check = None;
+    }
+
     /// Reads the values that the question needs, after a pause.
     fn load(&mut self, pause: Duration, cx: &mut Context<Self>) {
         let Some(api) = self.model.read(cx).api() else {
@@ -397,20 +421,26 @@ impl ReviewDialog {
         let Some(work) = self.question.load(api) else {
             return;
         };
-        cx.spawn(async move |this, cx| {
+        let control = Control::default();
+        let token = control.clone();
+        let task = cx.spawn(async move |this, cx| {
             if !pause.is_zero() {
                 cx.background_executor().timer(pause).await;
             }
-            let answer = cx.background_spawn(async move { work() }).await;
+            let answer = cx.background_spawn(async move { work(&token) }).await;
             // The dialog can be closed.
             let _ = this.update(cx, |this, cx| {
                 if !this.is_working() {
                     this.question.receive(answer);
                     this.propose(cx);
+                    this.load(Duration::ZERO, cx);
                 }
             });
-        })
-        .detach();
+        });
+        self.load = Some(Request {
+            control,
+            _task: task,
+        });
     }
 
     /// Changes the answers. A running change keeps the answers that the user confirmed.
@@ -446,7 +476,7 @@ impl ReviewDialog {
 
     /// Asks the cluster for the effect of the change, without performing it.
     fn check(&mut self, cx: &mut Context<Self>) {
-        self._check = None;
+        self.check = None;
         self.preview = Preview::Nothing;
         let api = self.model.read(cx).api();
         let (Some(api), Some(Proposal { work, .. })) = (api, &self.proposal) else {
@@ -463,19 +493,21 @@ impl ReviewDialog {
         } else {
             Duration::ZERO
         };
-        self._check = Some(cx.spawn(async move |this, cx| {
+        let control = Control::default();
+        let token = control.clone();
+        let task = cx.spawn(async move |this, cx| {
             if !pause.is_zero() {
                 cx.background_executor().timer(pause).await;
             }
-            let work = cx.background_spawn(async move {
-                let changes = changes.iter();
-                changes
-                    .map(|change| api.preview(change, &Control::default()))
-                    .collect::<Result<Vec<_>, _>>()
-            });
+            let work = cx.background_spawn(async move { api.preview(&changes, &token) });
             let result = work.await;
+            let result = result.and_then(|reviewed| reviewed.into_iter().collect());
             let _ = this.update(cx, |this, cx| this.show_preview(result, cx));
-        }));
+        });
+        self.check = Some(Request {
+            control,
+            _task: task,
+        });
     }
 
     fn show_preview(&mut self, result: Result<Vec<ReviewedChange>, Error>, cx: &mut Context<Self>) {
@@ -513,16 +545,18 @@ impl ReviewDialog {
             return;
         };
         let view = this.downgrade();
-        let check = window.spawn(cx, async move |cx| {
+        let control = Control::default();
+        let token = control.clone();
+        let task = window.spawn(cx, async move |cx| {
             cx.background_executor().timer(PAUSE_AFTER_FAILURE).await;
-            let work = cx.background_spawn(async move {
-                perform_each(&changes, |change| api.preview(change, &Control::default()))
-            });
-            let outcome = work.await;
+            let count = changes.len();
+            let work = cx.background_spawn(async move { api.preview(&changes, &token) });
+            let result = work.await;
+            let reviewed = result.unwrap_or_else(|error| vec![Err(error); count]);
             // The window and the dialog can be closed.
             let _ = cx.update(|window, cx| {
                 let Some(view) = view.upgrade() else { return };
-                if view.update(cx, |this, cx| this.settle(outcome, cx)) {
+                if view.update(cx, |this, cx| this.settle(reviewed, cx)) {
                     complete(&view, window, cx);
                 }
             });
@@ -530,7 +564,10 @@ impl ReviewDialog {
         this.update(cx, |this, cx| {
             this.preview = Preview::Waiting;
             this.diff = None;
-            this._check = Some(check);
+            this.check = Some(Request {
+                control,
+                _task: task,
+            });
             cx.notify();
         });
     }
@@ -546,32 +583,35 @@ impl ReviewDialog {
 
     /// Shows the state after a failure. An object that does not exist any more needs no
     /// deletion. Returns whether no change is left.
-    fn settle(&mut self, outcome: Outcome<ReviewedChange>, cx: &mut Context<Self>) -> bool {
+    fn settle(
+        &mut self,
+        reviewed: Vec<Result<ReviewedChange, Error>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(proposal) = &self.proposal else {
             return false;
         };
-        let is_gone = |(index, error): &(usize, Error)| {
-            matches!(error, Error::NotFound(_)) && proposal.deletion(*index).is_some()
-        };
-        let (gone, errors): (Vec<_>, Vec<_>) = outcome.errors.into_iter().partition(is_gone);
-        let left: Vec<usize> = (0..proposal.count())
-            .filter(|index| gone.iter().all(|(gone, _)| gone != index))
-            .collect();
-        self.done += gone.len();
-        for object in gone
-            .iter()
-            .filter_map(|(index, _)| proposal.deletion(*index))
-        {
-            let mut possible = self.possible.iter();
-            // Without an entry, another person deleted the object.
-            if let Some(position) = possible.position(|deleted| deleted.object == *object) {
-                self.changed.push(self.possible.remove(position));
+        let mut left = Vec::new();
+        let mut results = Vec::new();
+        for (index, result) in reviewed.into_iter().enumerate() {
+            let deletion = proposal.deletion(index);
+            if let (Err(Error::NotFound(_)), Some(object)) = (&result, deletion) {
+                self.done += 1;
+                let mut possible = self.possible.iter();
+                // Without an entry, another person deleted the object.
+                if let Some(position) = possible.position(|deleted| deleted.object == *object) {
+                    self.changed.push(self.possible.remove(position));
+                }
+                continue;
             }
-        }
-        // An object that the cluster still has, and does not delete, was never deleted.
-        for present in outcome.results.iter().flat_map(ReviewedChange::effect) {
-            self.possible
-                .retain(|possible| possible.after.is_some() || !is_untouched(possible, present));
+            // An object that the cluster still has, and does not delete, was never deleted.
+            for present in result.iter().flat_map(ReviewedChange::effect) {
+                self.possible.retain(|possible| {
+                    possible.after.is_some() || !is_untouched(possible, present)
+                });
+            }
+            left.push(index);
+            results.push(result);
         }
         if left.is_empty() {
             return true;
@@ -580,8 +620,7 @@ impl ReviewDialog {
         if let State::Failed(failure) = &mut self.state {
             failure.done = self.done;
         }
-        let error = errors.into_iter().next().map(|(_, error)| error);
-        self.show_preview(error.map_or(Ok(outcome.results), Err), cx);
+        self.show_preview(results.into_iter().collect(), cx);
         false
     }
 
@@ -689,6 +728,7 @@ impl ReviewDialog {
         let changes_release = this.read(cx).changes_release();
         let control = Control::default();
         let reviewed = this.update(cx, |this, cx| {
+            this.end_requests();
             this.control = control.clone();
             this.state = State::Working(None);
             cx.notify();

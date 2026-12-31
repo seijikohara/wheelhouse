@@ -1,6 +1,6 @@
 //! Changes the objects of a cluster.
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::OnceLock, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Error, FieldConflict,
-    check::{Check, check_deletion},
+    check::{Check, Deletion, check_deletions},
     connection::Connection,
     discovery::discover,
     error::missing,
@@ -35,7 +35,7 @@ const ATTEMPTS: u32 = 5;
 /// The pause before the second attempt. Each later pause takes twice the time. The
 /// controllers change the state of an object several times within a moment.
 const FIRST_PAUSE: Duration = Duration::from_millis(50);
-/// The number of objects that a preview reads at the same time.
+/// The number of objects or changes that a preview reads at the same time.
 const PARALLEL_PREVIEWS: usize = 8;
 /// The kind of a custom type definition.
 const DEFINITION: &str = "CustomResourceDefinition";
@@ -172,7 +172,7 @@ pub struct ReviewedChange {
     /// means that the object did not exist.
     seen: Vec<Option<Object>>,
     effect: Vec<Changed>,
-    check: Check,
+    pub(crate) check: Check,
 }
 
 impl ReviewedChange {
@@ -183,11 +183,6 @@ impl ReviewedChange {
             effect,
             check: Check::Accepted,
         }
-    }
-
-    /// Adds the answer of the API server to a deletion.
-    pub(crate) fn with_check(self, check: Check) -> Self {
-        Self { check, ..self }
     }
 
     /// Returns the change.
@@ -207,24 +202,91 @@ impl ReviewedChange {
     }
 }
 
-/// Shows the effect of a change, and changes nothing.
+/// Shows the effect of each change, and changes nothing. The checks of the deletions
+/// follow after the other requests, because they have a common limit of time.
 pub(crate) async fn preview(
+    connection: &Connection,
+    default_namespace: &str,
+    changes: &[Change],
+) -> Vec<Result<ReviewedChange, Error>> {
+    // Without a connection, each other request would wait for the same error.
+    let outage = OnceLock::new();
+    let mut reviewed: Vec<_> = stream::iter(changes)
+        .map(async |change| {
+            if let Some(error) = outage.get() {
+                return Err(Error::clone(error));
+            }
+            let result = preview_one(connection, default_namespace, change).await;
+            if let Err(error) = &result
+                && error.is_temporary()
+            {
+                // The first error stays.
+                let _ = outage.set(error.clone());
+            }
+            result
+        })
+        .buffered(PARALLEL_PREVIEWS)
+        .collect()
+        .await;
+    let (positions, deletions): (Vec<usize>, Vec<Deletion<'_>>) = changes
+        .iter()
+        .zip(&reviewed)
+        .enumerate()
+        .filter_map(|(position, (change, reviewed))| {
+            let before = reviewed.as_ref().ok()?.seen.first()?.as_ref()?;
+            Some((position, deletion(change, before)?))
+        })
+        .unzip();
+    let answers = check_deletions(connection, &deletions).await;
+    for (position, answer) in positions.into_iter().zip(answers) {
+        match answer {
+            // The object can disappear after the first look.
+            Check::Refused(error @ Error::NotFound(_)) => reviewed[position] = Err(error),
+            answer => {
+                if let Ok(reviewed) = &mut reviewed[position] {
+                    reviewed.check = answer;
+                }
+            }
+        }
+    }
+    reviewed
+}
+
+async fn preview_one(
     connection: &Connection,
     default_namespace: &str,
     change: &Change,
 ) -> Result<ReviewedChange, Error> {
     let outcomes = run(connection, default_namespace, change, None).await?;
-    let mut check = Check::Accepted;
-    let mut seen = Vec::new();
-    let mut effect = Vec::new();
-    for outcome in outcomes {
-        seen.push(outcome.seen);
-        effect.push(outcome.changed);
-        if outcome.check != Check::Accepted {
-            check = outcome.check;
-        }
+    let outcomes = outcomes.into_iter();
+    let (seen, effect) = outcomes
+        .map(|outcome| (outcome.seen, outcome.changed))
+        .unzip();
+    Ok(ReviewedChange::new(change.clone(), seen, effect))
+}
+
+/// Returns the deletion of an object that the app read. Returns `None` for another
+/// change.
+fn deletion<'a>(change: &'a Change, before: &Object) -> Option<Deletion<'a>> {
+    let Change::Delete {
+        object,
+        propagation,
+        grace_seconds,
+    } = change
+    else {
+        return None;
+    };
+    let mut options = json!({
+        "apiVersion": "v1",
+        "kind": "DeleteOptions",
+        "propagationPolicy": propagation.policy(),
+        // Another object can take the name before the deletion.
+        "preconditions": {"uid": before.uid()},
+    });
+    if let Some(seconds) = grace_seconds {
+        options["gracePeriodSeconds"] = (*seconds).into();
     }
-    Ok(ReviewedChange::new(change.clone(), seen, effect).with_check(check))
+    Some(Deletion { object, options })
 }
 
 /// Runs a change. The function fails if an object is not the one that the user saw.
@@ -245,7 +307,6 @@ pub(crate) async fn perform(
 struct Outcome {
     seen: Option<Object>,
     changed: Changed,
-    check: Check,
 }
 
 impl From<Changed> for Outcome {
@@ -253,7 +314,6 @@ impl From<Changed> for Outcome {
         Self {
             seen: changed.before.clone(),
             changed,
-            check: Check::Accepted,
         }
     }
 }
@@ -283,11 +343,7 @@ async fn run(
             original,
             edited,
         } => changer.edit(object, original, edited).await,
-        Change::Delete {
-            object,
-            propagation,
-            grace_seconds,
-        } => changer.delete(object, *propagation, *grace_seconds).await,
+        Change::Delete { object, .. } => changer.delete(change, object).await,
         Change::Restart(object) => changer.restart(object).await,
         Change::Undo { object, revision } => {
             let patch = async |before: &Object| {
@@ -464,7 +520,6 @@ impl Changer<'_> {
                 before: None,
                 after: Some(after),
             },
-            check: Check::Accepted,
         })
     }
 
@@ -612,47 +667,25 @@ impl Changer<'_> {
             .await
     }
 
-    async fn delete(
-        &self,
-        object: &ObjectRef,
-        propagation: Propagation,
-        grace_seconds: Option<u32>,
-    ) -> Result<Outcome, Error> {
+    /// Deletes an object. A preview only reads the object, and [`preview`] then asks for
+    /// the checks.
+    async fn delete(&self, change: &Change, object: &ObjectRef) -> Result<Outcome, Error> {
         let path = object.path();
         let before = self.read(object, &path, Same::Object).await?;
-        let mut options = json!({
-            "apiVersion": "v1",
-            "kind": "DeleteOptions",
-            "propagationPolicy": propagation.policy(),
-            // Another object can take the name before the deletion.
-            "preconditions": {"uid": before.uid()},
-        });
-        if let Some(seconds) = grace_seconds {
-            options["gracePeriodSeconds"] = seconds.into();
-        }
-        let check = if self.seen.is_none() {
-            check_deletion(self.connection, object, &options).await
-        } else {
-            let result = self.connection.value(&Call::delete(&*path, &options)).await;
+        let is_real = self.seen.is_some();
+        if let Some(deletion) = deletion(change, &before).filter(|_| is_real) {
+            let call = Call::delete(&*path, &deletion.options);
+            let result = self.connection.value(&call).await;
             if let Err(Error::Conflict { .. }) = result {
                 self.read(object, &path, Same::Object).await?;
             }
             result?;
-            Check::Accepted
-        };
-        // The object can disappear after the first look.
-        if let Check::Refused(error @ Error::NotFound(_)) = check {
-            return Err(error);
         }
-        let changed = Changed {
+        Ok(Outcome::from(Changed {
             object: object.clone(),
             before: Some(before),
             after: None,
-        };
-        Ok(Outcome {
-            check,
-            ..Outcome::from(changed)
-        })
+        }))
     }
 
     async fn restart(&self, object: &ObjectRef) -> Result<Outcome, Error> {

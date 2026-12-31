@@ -39,6 +39,8 @@ struct State {
     calls: Vec<String>,
     /// The changes whose effect the user saw.
     previews: Vec<String>,
+    /// The questions about the effects of changes.
+    questions: Vec<Control>,
     upgrades: Vec<ReleaseUpgrade>,
     forbidden: Vec<&'static str>,
     /// The types that the user cannot change in a namespace.
@@ -228,6 +230,16 @@ impl InventedCluster {
             .map(|object| object.json().clone())
     }
 
+    /// Returns whether the app ended each question about the effect of a change.
+    pub fn has_ended_questions(&self) -> bool {
+        lock(&self.state).questions.iter().all(Control::is_canceled)
+    }
+
+    /// Remembers how the app can end a question.
+    fn ask(&self, control: &Control) {
+        lock(&self.state).questions.push(control.clone());
+    }
+
     fn call(&self, text: impl Into<String>) {
         lock(&self.state).calls.push(text.into());
     }
@@ -242,6 +254,26 @@ impl InventedCluster {
         } else {
             Ok(())
         }
+    }
+
+    /// Returns the effect of a change.
+    fn review(&self, change: &Change) -> Result<ReviewedChange, Error> {
+        let call = changes::describe(change);
+        let failure = {
+            let mut state = lock(&self.state);
+            state.previews.push(call.clone());
+            state.failures.remove(&format!("preview {call}"))
+        };
+        if let Some(error) = failure {
+            return Err(error);
+        }
+        let effect = changes::apply(change, &|reference| self.find(reference))?;
+        let reviewed = ReviewedChange::invented(change.clone(), effect);
+        let Change::Delete { object, .. } = change else {
+            return Ok(reviewed);
+        };
+        let check = lock(&self.state).checks.get(object.name()).cloned();
+        Ok(reviewed.with_invented_check(check.unwrap_or_default()))
     }
 
     fn find(&self, reference: &ObjectRef) -> Result<Object, Error> {
@@ -707,23 +739,13 @@ impl Api for InventedCluster {
             .collect())
     }
 
-    fn preview(&self, change: &Change, _: &Control) -> Result<ReviewedChange, Error> {
-        let call = changes::describe(change);
-        let failure = {
-            let mut state = lock(&self.state);
-            state.previews.push(call.clone());
-            state.failures.remove(&format!("preview {call}"))
-        };
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let effect = changes::apply(change, &|reference| self.find(reference))?;
-        let reviewed = ReviewedChange::invented(change.clone(), effect);
-        let Change::Delete { object, .. } = change else {
-            return Ok(reviewed);
-        };
-        let check = lock(&self.state).checks.get(object.name()).cloned();
-        Ok(reviewed.with_invented_check(check.unwrap_or_default()))
+    fn preview(
+        &self,
+        changes: &[Change],
+        control: &Control,
+    ) -> Result<Vec<Result<ReviewedChange, Error>>, Error> {
+        self.ask(control);
+        Ok(changes.iter().map(|change| self.review(change)).collect())
     }
 
     fn perform(&self, reviewed: &ReviewedChange, control: &Control) -> Result<Vec<Changed>, Error> {
@@ -788,13 +810,15 @@ impl Api for InventedCluster {
             let pod = ObjectRef::new(ResourceType::pods(), pod.namespace(), pod.name());
             DrainPod::invented(pod, state.has_local_data, false)
         });
-        let mut plan = DrainPlan::invented(node, pods.collect());
-        for (pod, check) in plan.pods.iter().zip(&mut plan.checks) {
-            if let Some(answer) = state.checks.get(pod.pod.name()) {
-                check.clone_from(answer);
-            }
-        }
-        Ok(plan)
+        Ok(DrainPlan::invented(node, pods.collect()))
+    }
+
+    fn check_evictions(&self, plan: &DrainPlan, control: &Control) -> Result<Vec<Check>, Error> {
+        self.ask(control);
+        let state = lock(&self.state);
+        let answer = |pod: &DrainPod| state.checks.get(pod.pod.name()).cloned();
+        let pods = plan.pods.iter();
+        Ok(pods.map(|pod| answer(pod).unwrap_or_default()).collect())
     }
 
     fn drain(
