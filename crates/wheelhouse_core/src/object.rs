@@ -337,18 +337,20 @@ spec:
 
     #[test]
     fn the_yaml_form_has_a_stable_layout() {
+        // GPUI turns on a feature of `serde_json` that keeps the order of the keys. The keys
+        // are in the alphabetical order, so the result is the same without the feature.
         let content = json!({
             "apiVersion": "v1",
-            "kind": "ConfigMap",
-            "metadata": {
-                "annotations": {"note": "a: b # c", "json": "{\"a\": [1, 2]}"},
-                "labels": {}, "name": "a",
-            },
             "data": {
                 "comma": "a, b", "date": "2026-01-01", "empty": "", "hex": "0x1F",
                 "kept": "a\n\nb\n\n", "null": "null", "number": "1.10", "octal": "0644",
                 "on": "off", "quote": "it's \"quoted\"", "script": "#!/bin/sh\n\techo a\n",
                 "star": "*", "yes": "no",
+            },
+            "kind": "ConfigMap",
+            "metadata": {
+                "annotations": {"json": "{\"a\": [1, 2]}", "note": "a: b # c"},
+                "labels": {}, "name": "a",
             },
             "spec": {
                 "args": ["--a", "-", "", "1"], "flag": true, "items": [], "nested": [[1, 2.5], [{"a": null}]],
