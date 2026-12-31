@@ -462,10 +462,10 @@ async fn change_token(
     accepted_end: Option<Timestamp>,
 ) -> Result<Option<IdToken>, Error> {
     let token = connection.program_token(Life::Longest).await?;
-    if let Some(IdToken { expires_at, .. }) = token.as_ref().filter(|it| !it.lasts(CHANGE_LIFE))
-        && accepted_end.is_none_or(|accepted| *expires_at < accepted)
+    if let Some(token) = token.as_ref().filter(|token| !token.lasts(CHANGE_LIFE))
+        && accepted_end.is_none_or(|accepted| token.lifetime.expires_at < accepted)
     {
-        return Err(Error::SignInEnds(*expires_at));
+        return Err(Error::SignInEnds(token.lifetime.expires_at));
     }
     Ok(token)
 }

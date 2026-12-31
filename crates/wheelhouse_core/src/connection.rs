@@ -21,7 +21,6 @@ use hyper_util::{
     },
     rt::{TokioExecutor, TokioTimer},
 };
-use jiff::Timestamp;
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
     Api,
@@ -40,7 +39,7 @@ use tower_http::decompression::DecompressionLayer;
 use crate::{
     Context, Error, ShellEnvironment,
     control::record_change,
-    credentials::{CredentialProgram, EXPIRY_MARGIN, is_expiring},
+    credentials::{CredentialProgram, Lifetime},
     object::Object,
     oidc::{self, IdToken, Life, OidcUser, Settings},
     protection::Protection,
@@ -141,7 +140,8 @@ struct Ready {
     client: kube::Client,
     /// Identifies the credentials, so that only one request renews them.
     id: u64,
-    expires_at: Option<Timestamp>,
+    /// `None` means that the credentials have no known end.
+    lifetime: Option<Lifetime>,
     /// Whether a program can return other credentials after a rejection.
     can_repeat: bool,
 }
@@ -217,7 +217,7 @@ impl Connection {
         let mut state = self.state.lock().await;
         let login = self.login(&mut state).await?;
         if let Some(ready) = &state.ready
-            && !is_expiring(ready.expires_at)
+            && !ready.lifetime.is_some_and(Lifetime::is_ending)
         {
             return Ok(ready.clone());
         }
@@ -262,22 +262,22 @@ impl Connection {
         user: Option<Result<Settings, Error>>,
     ) -> Result<Ready, Error> {
         let mut config = login.config.clone();
-        let mut expires_at = None;
+        let mut lifetime = None;
         if let Some(program) = &login.program {
             let credentials = program.sign_in().await?;
-            expires_at = credentials.expires_at;
+            lifetime = credentials.lifetime;
             credentials.add_to(&mut config.auth_info);
         }
         if let Some(user) = user {
-            let token = user?.token(Life::AtLeast(EXPIRY_MARGIN)).await?;
-            expires_at = Some(token.expires_at);
+            let token = user?.token(Life::Request).await?;
+            lifetime = Some(token.lifetime);
             config.auth_info.token = Some(token.text.into());
         }
         Ok(Ready {
             client: build_client(&config, &self.protection)
                 .map_err(|error| Error::from_kube(error, &self.server()))?,
             id,
-            expires_at,
+            lifetime,
             can_repeat: login.program.is_some(),
         })
     }
@@ -295,10 +295,8 @@ impl Connection {
     /// Lets the next request sign in again.
     async fn reject(&self, id: u64) {
         let mut state = self.state.lock().await;
-        if let Some(ready) = &mut state.ready
-            && ready.id == id
-        {
-            ready.expires_at = Some(Timestamp::MIN);
+        if state.ready.as_ref().is_some_and(|ready| ready.id == id) {
+            state.ready = None;
         }
     }
 

@@ -24,7 +24,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{Context, Error, error::ProgramMessage};
+use crate::{Context, Error, credentials::Lifetime, error::ProgramMessage};
 use provider::{ClientPlace, Tokens};
 
 /// The name of the provider in a kubeconfig.
@@ -83,6 +83,8 @@ type Renewal = Shared<BoxFuture<'static, Result<IdToken, Error>>>;
 /// The time for which a caller needs a token.
 #[derive(Clone, Copy)]
 pub(crate) enum Life {
+    /// The token is sufficient for one request.
+    Request,
     /// The token lasts at least for the time.
     AtLeast(SignedDuration),
     /// The provider gives a new token, so its life is as long as possible. After a failure
@@ -94,12 +96,13 @@ pub(crate) enum Life {
 #[derive(Clone)]
 pub(crate) struct IdToken {
     pub text: String,
-    pub expires_at: Timestamp,
+    pub lifetime: Lifetime,
 }
 
 impl IdToken {
-    /// Returns `None` if the text is not a token with an end.
-    fn parse(text: &str) -> Option<Self> {
+    /// Returns `None` if the text is not a token with an end. The time of the reception is
+    /// `None` for a token in the kubeconfig.
+    fn parse(text: &str, received_at: Option<Timestamp>) -> Option<Self> {
         let claims = text.split('.').nth(1)?.trim_end_matches('=');
         let claims = URL_SAFE_NO_PAD.decode(claims).ok()?;
         let claims: Value = serde_json::from_slice(&claims).ok()?;
@@ -110,18 +113,22 @@ impl IdToken {
             .or_else(|| end.as_f64().map(|end| end as i64))?;
         Some(Self {
             text: text.to_owned(),
-            expires_at: Timestamp::from_second(end).ok()?,
+            lifetime: Lifetime {
+                received_at,
+                expires_at: Timestamp::from_second(end).ok()?,
+            },
         })
     }
 
     /// Returns whether the token lasts at least for a time.
     pub fn lasts(&self, time: SignedDuration) -> bool {
-        self.expires_at > Timestamp::now() + time
+        self.lifetime.expires_at > Timestamp::now() + time
     }
 
     /// Returns whether a caller can use the token without a renewal.
     fn has(&self, life: Life) -> bool {
         match life {
+            Life::Request => !self.lifetime.is_ending(),
             Life::AtLeast(time) => self.lasts(time),
             Life::Longest => false,
         }
@@ -164,7 +171,7 @@ impl Settings {
     /// Returns the token in the kubeconfig.
     fn id_token(&self) -> Result<Option<IdToken>, Error> {
         let parse = |text: &String| {
-            let token = IdToken::parse(text);
+            let token = IdToken::parse(text, None);
             token.ok_or_else(|| sign_in_again(format!("The `{ID_TOKEN}` is not valid")))
         };
         self.id_token.as_ref().map(parse).transpose()
@@ -258,11 +265,12 @@ impl Session {
     ) -> Result<IdToken, Error> {
         let (newest, renewal) = {
             let mut state = self.state();
-            let tokens = [state.id_token.clone(), known];
+            // The last one wins if both have the same end.
+            let tokens = [known, state.id_token.clone()];
             let newest = tokens
                 .into_iter()
                 .flatten()
-                .max_by_key(|token| token.expires_at);
+                .max_by_key(|token| token.lifetime.expires_at);
             if let Some(token) = newest.as_ref().filter(|token| token.has(life)) {
                 return Ok(token.clone());
             }
@@ -325,7 +333,7 @@ impl State {
         let token = tokens.id_token.ok_or_else(|| {
             sign_in_again("The identity provider returned no ID token".to_owned())
         })?;
-        let token = IdToken::parse(&token).ok_or_else(|| {
+        let token = IdToken::parse(&token, Some(Timestamp::now())).ok_or_else(|| {
             sign_in_again("The identity provider returned an ID token that is not valid".to_owned())
         })?;
         self.id_token = Some(token.clone());
@@ -368,6 +376,7 @@ mod tests {
     use super::*;
     use crate::{
         Cluster, Control, Namespaces,
+        credentials::FIRST_USE,
         engine::Engine,
         helm,
         request::Call,
@@ -548,6 +557,11 @@ mod tests {
         })
     }
 
+    /// Waits until the app uses a new token only before its end.
+    fn wait_for_first_use() {
+        thread::sleep(FIRST_USE.unsigned_abs() + Duration::from_millis(100));
+    }
+
     #[test]
     fn all_connections_share_the_tokens_of_a_user() {
         let Some(folder) = certificates("all_connections_share_the_tokens_of_a_user") else {
@@ -557,6 +571,7 @@ mod tests {
         let (server, other) = (start_server(), start_server());
         let user = user(&provider, "refresh-1");
         let cluster = server.connect_as(&user);
+        wait_for_first_use();
         assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
 
         // Another context has the same user, and the first one stays open.
@@ -567,6 +582,42 @@ mod tests {
         let cluster = server.connect_as(&user);
         assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
         assert_eq!(provider.requests(), 2);
+    }
+
+    #[test]
+    fn a_token_for_a_short_time_serves_several_requests() {
+        let Some(folder) = certificates("a_token_for_a_short_time_serves_several_requests") else {
+            return;
+        };
+        // The time is shorter than the margin of a usual token.
+        let soon = Timestamp::now().as_second() + 45;
+        let provider = start_provider(&folder, soon);
+        let (server, other) = (start_server(), start_server());
+        let user = user(&provider, "refresh-1");
+        let (cluster, another) = (server.connect_as(&user), other.connect_as(&user));
+        for _ in 0..3 {
+            assert_eq!(read(&cluster, &server), Ok(token("1", soon)));
+            assert_eq!(read(&another, &other), Ok(token("1", soon)));
+        }
+        assert_eq!(provider.requests(), 1);
+    }
+
+    #[test]
+    fn a_new_token_is_valid_although_the_clock_is_ahead() {
+        let Some(folder) = certificates("a_new_token_is_valid_although_the_clock_is_ahead") else {
+            return;
+        };
+        // The token expired one minute ago for the clock of the Mac.
+        let past = Timestamp::now().as_second() - 60;
+        let provider = start_provider(&folder, past);
+        let (server, other) = (start_server(), start_server());
+        let user = user(&provider, "refresh-1");
+        let (cluster, another) = (server.connect_as(&user), other.connect_as(&user));
+        assert_eq!(read(&cluster, &server), Ok(token("1", past)));
+        assert_eq!(read(&another, &other), Ok(token("1", past)));
+        assert_eq!(provider.requests(), 1);
+        wait_for_first_use();
+        assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
     }
 
     #[test]
@@ -614,6 +665,7 @@ mod tests {
 
         // The connection reads the version with the first successor.
         let cluster = server.connect_as(&user("refresh-1"));
+        wait_for_first_use();
         let kubeconfig = server.folder.path().join("kubeconfig.json");
         let before = fs::read_to_string(&kubeconfig).unwrap();
         assert_eq!(read(&cluster), Ok(token("2", FOREVER)));
@@ -800,6 +852,7 @@ mod tests {
         let provider = start_provider(&folder, 1);
         let server = start_server();
         let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        wait_for_first_use();
         *provider.delay.lock().unwrap() = Duration::from_millis(500);
         let (control, call) = (Control::default(), Call::get("/api/v1/pods"));
         thread::scope(|scope| {
@@ -822,6 +875,7 @@ mod tests {
         let provider = start_provider(&folder, 1);
         let server = start_server();
         let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        wait_for_first_use();
         *provider.delay.lock().unwrap() = Duration::from_secs(3600);
         let change = Call::post("/api/v1/pods", &json!({}));
         let change = cluster.engine.connection.value(&change);
