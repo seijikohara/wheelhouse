@@ -14,7 +14,7 @@ use hyper_util::{
 use percent_encoding::utf8_percent_encode;
 use serde::{Deserialize, de::DeserializeOwned};
 
-use super::{CLIENT, ISSUER, Settings, failure, sign_in_again};
+use super::{CLIENT, ISSUER, RENEWAL_TIMEOUT, Settings, failure, sign_in_again};
 use crate::{Error, connection::cryptography, request::RESERVED};
 
 /// The place of the description of a provider, below its address.
@@ -148,8 +148,23 @@ fn refused(status: StatusCode) -> Error {
     sign_in_again(format!("{NAME} answered with {status}"))
 }
 
+/// Returns the error for a provider that is too slow.
+pub(super) fn no_answer(settings: &Settings) -> Error {
+    Error::Unreachable {
+        server: name(settings),
+        message: format!(
+            "it does not answer within {} seconds",
+            RENEWAL_TIMEOUT.as_secs()
+        ),
+    }
+}
+
+fn name(settings: &Settings) -> String {
+    format!("{NAME} {}", settings.issuer)
+}
+
 fn unreachable(settings: &Settings, error: &(dyn std::error::Error + 'static)) -> Error {
-    match Error::from_transport(error, &format!("{NAME} {}", settings.issuer)) {
+    match Error::from_transport(error, &name(settings)) {
         // The app ignores `idp-certificate-authority`.
         Error::Certificate { message, .. } => failure(format!(
             "macOS does not trust the certificate of the identity provider: {message}. \

@@ -6,17 +6,26 @@ mod provider;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock, PoisonError},
+    io,
+    sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError},
+    time::Duration,
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::{
+    FutureExt as _,
+    future::{BoxFuture, Shared},
+};
 use jiff::{SignedDuration, Timestamp};
 use kube::config::AuthInfo;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::{
+    runtime::{Builder, Runtime},
+    time::timeout,
+};
 
 use crate::{Context, Error, error::ProgramMessage};
-use provider::ClientPlace;
+use provider::{ClientPlace, Tokens};
 
 /// The name of the provider in a kubeconfig.
 pub(crate) const PROVIDER: &str = "oidc";
@@ -26,10 +35,23 @@ const CLIENT_SECRET: &str = "client-secret";
 const ID_TOKEN: &str = "id-token";
 const REFRESH_TOKEN: &str = "refresh-token";
 
+/// The time in which the provider must return new tokens. The limit is separate from the one
+/// of the API server, so the error names the correct service.
+const RENEWAL_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 30 });
+
 /// The sessions of all users since the start of the app. Some providers accept a refresh
 /// token only once, so a second session with the same token would fail.
-static SESSIONS: LazyLock<std::sync::Mutex<HashMap<Key, Arc<Session>>>> =
-    LazyLock::new(Default::default);
+static SESSIONS: LazyLock<Mutex<HashMap<Key, Arc<Session>>>> = LazyLock::new(Default::default);
+
+/// The thread of all renewals. It outlives the threads of a cluster, because an answer that
+/// nobody reads would lose the next refresh token.
+static RUNTIME: LazyLock<io::Result<Runtime>> = LazyLock::new(|| {
+    Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("wheelhouse-oidc")
+        .enable_all()
+        .build()
+});
 
 /// Identifies a session. The refresh token is the one in the kubeconfig, so the next
 /// sign-in of the user starts another session. The type has no debug output, because it
@@ -52,7 +74,11 @@ struct State {
     refresh_token: String,
     /// `None` means that the provider accepted no request yet.
     place: Option<ClientPlace>,
+    /// The renewal that did not end yet. All requests wait for the same one.
+    renewal: Option<Renewal>,
 }
+
+type Renewal = Shared<BoxFuture<'static, Result<IdToken, Error>>>;
 
 /// A token for the API server. The type has no debug output.
 #[derive(Clone)]
@@ -175,7 +201,7 @@ impl OidcUser {
                 ))),
             };
         };
-        Session::of(key).token(&settings, known, time).await
+        Session::of(key).token(settings, known, time).await
     }
 }
 
@@ -189,6 +215,7 @@ impl Session {
                     id_token: None,
                     refresh_token,
                     place: None,
+                    renewal: None,
                 }),
             })
         };
@@ -196,29 +223,67 @@ impl Session {
     }
 
     /// Returns a token that lasts for a time. `known` is the token in the kubeconfig, which
-    /// another program can renew.
+    /// another program can renew. The renewal continues if the caller drops the future.
     async fn token(
-        &self,
-        settings: &Settings,
+        self: Arc<Self>,
+        settings: Settings,
         known: Option<IdToken>,
         time: SignedDuration,
     ) -> Result<IdToken, Error> {
-        // The lock lets parallel requests share one renewal.
-        let mut state = self.state.lock().await;
-        let tokens = [state.id_token.clone(), known];
-        let newest = tokens
-            .into_iter()
-            .flatten()
-            .max_by_key(|token| token.expires_at);
-        if let Some(token) = newest.filter(|token| token.lasts(time)) {
-            return Ok(token);
-        }
-        let (tokens, place) = provider::renew(settings, &state.refresh_token, state.place).await?;
-        state.place = Some(place);
+        let renewal = {
+            let mut state = self.state();
+            let tokens = [state.id_token.clone(), known];
+            let newest = tokens
+                .into_iter()
+                .flatten()
+                .max_by_key(|token| token.expires_at);
+            if let Some(token) = newest.filter(|token| token.lasts(time)) {
+                return Ok(token);
+            }
+            // A renewal with a result here ended without a change of the state.
+            let running = state.renewal.take();
+            let running = running.filter(|renewal| renewal.peek().is_none());
+            let renewal = match running {
+                Some(renewal) => renewal,
+                None => self.clone().start_renewal(settings, &state)?,
+            };
+            state.renewal.insert(renewal).clone()
+        };
+        renewal.await
+    }
+
+    fn start_renewal(self: Arc<Self>, settings: Settings, state: &State) -> Result<Renewal, Error> {
+        let (refresh_token, place) = (state.refresh_token.clone(), state.place);
+        let runtime = RUNTIME.as_ref();
+        let runtime = runtime.map_err(|error| io::Error::new(error.kind(), error.to_string()))?;
+        let task = runtime.spawn(async move {
+            let work = provider::renew(&settings, &refresh_token, place);
+            let result = timeout(RENEWAL_TIMEOUT, work).await;
+            let result = result.unwrap_or_else(|_| Err(provider::no_answer(&settings)));
+            let mut state = self.state();
+            state.renewal = None;
+            let (tokens, place) = result?;
+            state.receive(tokens, place)
+        });
+        let result = task.map(|result| {
+            result.unwrap_or_else(|error| Err(failure(format!("The renewal ended: {error}"))))
+        });
+        Ok(result.boxed().shared())
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl State {
+    /// Keeps the new tokens, and returns the one for the API server.
+    fn receive(&mut self, tokens: Tokens, place: ClientPlace) -> Result<IdToken, Error> {
+        self.place = Some(place);
         // The present refresh token can be used, so the next one is important even if the
         // answer contains no valid token.
         if let Some(token) = tokens.refresh_token {
-            state.refresh_token = token;
+            self.refresh_token = token;
         }
         let token = tokens.id_token.ok_or_else(|| {
             sign_in_again("The identity provider returned no ID token".to_owned())
@@ -226,7 +291,7 @@ impl Session {
         let token = IdToken::parse(&token).ok_or_else(|| {
             sign_in_again("The identity provider returned an ID token that is not valid".to_owned())
         })?;
-        state.id_token = Some(token.clone());
+        self.id_token = Some(token.clone());
         Ok(token)
     }
 }
@@ -253,9 +318,7 @@ mod tests {
         net::TcpListener,
         path::{Path, PathBuf},
         process::Command,
-        sync::{Arc, Mutex},
         thread,
-        time::Duration,
     };
 
     use rustls::{
@@ -268,7 +331,7 @@ mod tests {
     use crate::{
         Cluster, Control, Namespaces, helm,
         request::Call,
-        testing::{FakeServer, Request, environment, log_messages, write_context},
+        testing::{FakeServer, Request, environment, eventually, log_messages, write_context},
     };
 
     /// The folder with the certificates. A test sets the variable in its own copy.
@@ -311,6 +374,8 @@ mod tests {
         address: String,
         /// The bodies of the requests for a token.
         bodies: Arc<Mutex<Vec<String>>>,
+        /// The time between a request for a token and its answer.
+        delay: Arc<Mutex<Duration>>,
     }
 
     impl Provider {
@@ -336,11 +401,12 @@ mod tests {
         let config = Arc::new(config);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("https://{}", listener.local_addr().unwrap());
-        let bodies = Arc::<Mutex<_>>::default();
+        let (bodies, delay) = (Arc::<Mutex<_>>::default(), Arc::<Mutex<_>>::default());
         let endpoint = format!("{address}/token");
         let provider = Provider {
             address,
             bodies: Arc::clone(&bodies),
+            delay: Arc::clone(&delay),
         };
         thread::spawn(move || {
             let mut count = 0;
@@ -357,6 +423,8 @@ mod tests {
                     let body = String::from_utf8(request.body).unwrap();
                     let is_next = body.contains(&format!("refresh_token=refresh-{}", count + 1));
                     bodies.lock().unwrap().push(body);
+                    let delay = *delay.lock().unwrap();
+                    thread::sleep(delay);
                     match is_next {
                         true => {
                             count += 1;
@@ -557,5 +625,55 @@ mod tests {
         // Another user needs no variable.
         uninstall(&server.connect_as(&json!({"token": "hunter2"})));
         assert_eq!(recorded("token"), "unset");
+    }
+
+    #[test]
+    fn a_canceled_request_keeps_the_new_tokens() {
+        let Some(folder) = certificates("a_canceled_request_keeps_the_new_tokens") else {
+            return;
+        };
+        let provider = start_provider(&folder, 1);
+        let server = start_server();
+        let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        *provider.delay.lock().unwrap() = Duration::from_millis(500);
+        let (control, call) = (Control::default(), Call::get("/api/v1/pods"));
+        thread::scope(|scope| {
+            let work = cluster.engine.connection.value(&call);
+            let request = scope.spawn(|| cluster.run(&control, work));
+            eventually("the renewal", || (provider.requests() == 2).then_some(()));
+            control.cancel();
+            assert_eq!(request.join().unwrap(), Err(Error::Canceled));
+        });
+        // The provider does not accept the second refresh token again.
+        assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
+        assert_eq!(provider.requests(), 2);
+    }
+
+    #[test]
+    fn a_silent_provider_is_not_a_silent_cluster() {
+        let Some(folder) = certificates("a_silent_provider_is_not_a_silent_cluster") else {
+            return;
+        };
+        let provider = start_provider(&folder, 1);
+        let server = start_server();
+        let cluster = server.connect_as(&user(&provider, "refresh-1"));
+        *provider.delay.lock().unwrap() = Duration::from_secs(3600);
+        let change = Call::post("/api/v1/pods", &json!({}));
+        let change = cluster.engine.connection.value(&change);
+        let error = cluster.run(&Control::default(), change).unwrap_err();
+        // The app did not send the change, so its result is known.
+        let Error::Unreachable {
+            server: name,
+            message,
+        } = &error
+        else {
+            panic!("{error:?}");
+        };
+        assert_eq!(*name, format!("The identity provider {}", provider.address));
+        assert!(message.contains("does not answer within"), "{message}");
+        assert_eq!(server.requests().len(), 0);
+        // The next request does not wait for the provider again.
+        assert_eq!(read(&cluster, &server), Err(error));
+        assert_eq!(provider.requests(), 2);
     }
 }

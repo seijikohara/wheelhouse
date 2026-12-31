@@ -94,10 +94,10 @@ pub enum Error {
         /// The explanation of the API server.
         message: String,
     },
-    /// The API server cannot be reached.
+    /// The API server or the identity provider of the user cannot be reached.
     #[error("{server} cannot be reached: {message}. Check the network and the VPN")]
     Unreachable {
-        /// The address of the API server.
+        /// The address of the API server, or the name of the identity provider.
         server: String,
         /// The reason.
         message: String,
