@@ -15,8 +15,7 @@ use futures_util::StreamExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    Window,
+    ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     base::{
         SelectionChange,
         actions::{
@@ -459,7 +458,7 @@ impl ListPage {
 
     /// Returns the texts that identify the visible rows in the table.
     #[cfg(test)]
-    pub fn shown_ids(&self) -> Vec<SharedString> {
+    pub fn shown_ids(&self) -> Vec<gpui_kit::SharedString> {
         self.shown.iter().map(|entry| entry.id.clone()).collect()
     }
 
