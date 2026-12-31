@@ -120,5 +120,6 @@ pub fn review(upgrade: &ReleaseUpgrade) -> ReviewedUpgrade {
             ..content(&release)
         },
         hooks: vec!["Job/migrate".to_owned()],
+        folder_digest: None,
     }
 }

@@ -542,6 +542,9 @@ Read the state with `helm history` before you change the release again.
 - **Differences:** They compare the newest revision with the next one. The values of Secrets are hidden, but your own values are not.
 - **Hooks:** The review names the objects that Helm creates only during the upgrade. The differences do not contain them.
 - **Random values:** Helm creates the objects again for the upgrade. A random value of the chart then differs from the review.
+- **Changed folder:** If a file in the folder changed after the review, Wheelhouse does not run the upgrade. Click **Cancel**, and review the changes again.
+- **Size of a folder:** Wheelhouse compares at most 10,000 files and folders with 100 MiB. It refuses a larger folder.
+- **Replaced version:** Wheelhouse does not detect another chart with the same version in a repository or a registry.
 - **Registry with a password:** Sign in with `helm registry login` in a terminal.
 - **Repository with a password:** Wheelhouse does not accept a password in the location. Download the chart, and select its folder.
 

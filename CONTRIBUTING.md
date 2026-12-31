@@ -52,7 +52,7 @@ These modules contain the most important decisions:
 | `wheelhouse_core/src/changes.rs` | Previews and performs the changes |
 | `wheelhouse_core/src/check.rs` | Asks the cluster whether it accepts a deletion or an eviction |
 | `wheelhouse_core/src/definition.rs` | Removes the fields that the cluster added, for the new creation of an object |
-| `wheelhouse_core/src/helm.rs` | Reads the releases, and runs `helm` for their changes. `helm/upgrade.rs` previews and performs an upgrade. |
+| `wheelhouse_core/src/helm.rs` | Reads the releases, and runs `helm` for their changes. `helm/upgrade.rs` previews and performs an upgrade. `helm/folder.rs` identifies the files of a chart. |
 | `wheelhouse_core/src/drain.rs` | Removes the pods from a node |
 | `wheelhouse_core/src/error.rs` | Contains the errors with their explanations |
 | `wheelhouse_insight/src/diagnose` | Converts the objects and the events to findings with causes and steps |

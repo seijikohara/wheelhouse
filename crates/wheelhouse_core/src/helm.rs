@@ -1,5 +1,6 @@
 //! Reads the releases of Helm, and runs its commands.
 
+mod folder;
 mod upgrade;
 
 use std::{collections::HashMap, ffi::OsString, fmt, io::Read as _, time::Duration};

@@ -4,7 +4,9 @@ use std::{fmt, path::PathBuf, str::FromStr};
 
 use serde_json::Value;
 
-use super::{Call, Program, Release, ReleaseContent, content, history, read_content, read_release};
+use super::{
+    Call, Program, Release, ReleaseContent, content, folder, history, read_content, read_release,
+};
 use crate::{Context, Error, ShellEnvironment, connection::Connection};
 
 const REGISTRY: &str = "oci://";
@@ -107,6 +109,9 @@ pub struct ReviewedUpgrade {
     /// The objects that Helm creates only during the upgrade, such as `Job/migrate`. The
     /// manifest does not contain them.
     pub hooks: Vec<String>,
+    /// Identifies the files of a chart in a folder. `None` means a repository or a registry,
+    /// where the version identifies the chart.
+    pub folder_digest: Option<[u8; 32]>,
 }
 
 /// Returns the hooks that run during an upgrade.
@@ -167,6 +172,14 @@ fn call<'a>(
     })
 }
 
+/// Returns the digest of a chart in a folder. Returns `None` for another location.
+async fn folder_digest(location: &ChartLocation) -> Result<Option<[u8; 32]>, Error> {
+    match location {
+        ChartLocation::Folder(path) => folder::digest(path).await.map(Some),
+        ChartLocation::Repository(_) | ChartLocation::Registry(_) => Ok(None),
+    }
+}
+
 /// Returns the newest revision. Helm reads all revisions, so none can have a problem.
 async fn newest(connection: &Connection, release: &Release) -> Result<Release, Error> {
     let history = history(connection, release).await?;
@@ -191,6 +204,8 @@ pub(crate) async fn preview(
     let version = upgrade.version.as_deref();
     let call = call(upgrade, version, &["--dry-run=server", "--output=json"])?;
     let program = call.prepare(connection, context).await?;
+    // A change during the review then differs from the digest.
+    let folder_digest = folder_digest(&upgrade.location).await?;
     let output = program.run(environment).await?;
     let unknown = || {
         Error::NotPossible(
@@ -213,6 +228,7 @@ pub(crate) async fn preview(
         before,
         after: read_content(&answer, after),
         hooks: upgrade_hooks(&answer),
+        folder_digest,
     })
 }
 
@@ -230,7 +246,15 @@ pub(crate) async fn prepare_upgrade<'a>(
     // A repository can have a newer version now.
     let version = Some(&*reviewed.after.release.chart_version);
     let call = call(&reviewed.upgrade, version, &[])?;
-    call.prepare(connection, context).await
+    let program = call.prepare(connection, context).await?;
+    // The comparison is the last step, because the preparation can wait for a new token.
+    let location = &reviewed.upgrade.location;
+    if folder_digest(location).await? != reviewed.folder_digest {
+        return Err(Error::Outdated(format!(
+            "The files in {location} changed after your review"
+        )));
+    }
+    Ok(program)
 }
 
 fn changed(release: &Release) -> Error {
@@ -287,6 +311,15 @@ mod tests {
             "echo \"$@\" >> '{folder}/calls'\ncat > '{folder}/input'\ncat '{folder}/answer'"
         );
         write_program(server, &script);
+    }
+
+    /// Creates a chart in the folder of the server, and returns its path.
+    fn write_chart(server: &FakeServer, name: &str) -> String {
+        let folder = server.folder.path().join(name);
+        fs::create_dir_all(folder.join("templates")).unwrap();
+        fs::write(folder.join("Chart.yaml"), "name: web\n").unwrap();
+        fs::write(folder.join("templates/web.yaml"), "kind: Service\n").unwrap();
+        folder.to_str().unwrap().to_owned()
     }
 
     fn read(server: &FakeServer, name: &str) -> String {
@@ -374,12 +407,35 @@ mod tests {
         let (server, control) = (server(&[]), Control::default());
         write_helm(&server, 3);
         let cluster = server.connect();
-        let upgrade = upgrade(&cluster, "/charts/my web", Some("9.9.9"));
+        let folder = write_chart(&server, "my web");
+        let upgrade = upgrade(&cluster, &folder, Some("9.9.9"));
         let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
         cluster.upgrade_release(&reviewed, &control).unwrap();
         let calls = read(&server, "calls");
         assert!(!calls.contains("--version"), "{calls}");
-        assert!(calls.ends_with("-- demo /charts/my web\n"), "{calls}");
+        assert!(calls.ends_with(&format!("-- demo {folder}\n")), "{calls}");
+    }
+
+    #[test]
+    fn an_upgrade_stops_if_the_folder_changed() {
+        let (server, control) = (server(&[]), Control::default());
+        write_helm(&server, 3);
+        let cluster = server.connect();
+        let folder = write_chart(&server, "web");
+        let upgrade = upgrade(&cluster, &folder, None);
+        let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
+        let calls = read(&server, "calls");
+        let template = std::path::Path::new(&folder).join("templates/web.yaml");
+        // The version of the chart and the length of the file stay the same.
+        fs::write(&template, "kind: Ingress\n").unwrap();
+        let error = cluster.upgrade_release(&reviewed, &control).unwrap_err();
+        assert!(matches!(error, Error::Outdated(_)), "{error:?}");
+        assert!(error.to_string().contains(&folder), "{error}");
+        assert_eq!(read(&server, "calls"), calls, "helm did not run");
+
+        // Another review shows the new content.
+        let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
+        cluster.upgrade_release(&reviewed, &control).unwrap();
     }
 
     #[test]
@@ -388,7 +444,7 @@ mod tests {
         // Another person created the revision 3 during the review.
         write_helm(&server, 4);
         let cluster = server.connect();
-        let upgrade = upgrade(&cluster, "/charts/web", None);
+        let upgrade = upgrade(&cluster, &write_chart(&server, "web"), None);
         let error = cluster.preview_upgrade(&upgrade, &control);
         assert!(matches!(error, Err(Error::Outdated(_))), "{error:?}");
         write_helm(&server, 3);
