@@ -237,6 +237,51 @@ mod tests {
 
     use super::*;
 
+    /// The reviews compare the lines of two texts, so an update of the YAML crate must
+    /// keep the layout.
+    const LAYOUT: &str = r#"apiVersion: v1
+data:
+  comma: a, b
+  date: "2026-01-01"
+  empty: ""
+  hex: "0x1F"
+  kept: |+
+    a
+
+    b
+
+  "null": "null"
+  number: "1.10"
+  octal: "0644"
+  "on": "off"
+  quote: it's "quoted"
+  script: |
+    #!/bin/sh
+    	echo a
+  star: "*"
+  "yes": "no"
+kind: ConfigMap
+metadata:
+  annotations:
+    json: "{\"a\": [1, 2]}"
+    note: "a: b # c"
+  labels: {}
+  name: a
+spec:
+  args:
+  - --a
+  - '-'
+  - ""
+  - "1"
+  flag: true
+  items: []
+  nested:
+  - - 1
+    - 2.5
+  - - a: null
+  size: 18446744073709551615
+"#;
+
     #[test]
     fn a_manifest_has_the_same_meaning_as_in_kubectl() {
         let objects = Object::parse_manifest(
@@ -288,6 +333,32 @@ mod tests {
         );
         assert!(yaml.contains(&"a word ".repeat(40)), "{yaml}");
         assert_eq!(Object::parse_manifest(&yaml).unwrap(), [object]);
+    }
+
+    #[test]
+    fn the_yaml_form_has_a_stable_layout() {
+        let content = json!({
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {
+                "annotations": {"note": "a: b # c", "json": "{\"a\": [1, 2]}"},
+                "labels": {}, "name": "a",
+            },
+            "data": {
+                "comma": "a, b", "date": "2026-01-01", "empty": "", "hex": "0x1F",
+                "kept": "a\n\nb\n\n", "null": "null", "number": "1.10", "octal": "0644",
+                "on": "off", "quote": "it's \"quoted\"", "script": "#!/bin/sh\n\techo a\n",
+                "star": "*", "yes": "no",
+            },
+            "spec": {
+                "args": ["--a", "-", "", "1"], "flag": true, "items": [], "nested": [[1, 2.5], [{"a": null}]],
+                "size": 18_446_744_073_709_551_615_u64,
+            },
+        });
+        let yaml = to_yaml(&content);
+        assert_eq!(yaml, LAYOUT);
+        let objects = Object::parse_manifest(&yaml).unwrap();
+        assert_eq!(*objects[0].json(), content);
     }
 
     #[test]
