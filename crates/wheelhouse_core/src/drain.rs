@@ -12,6 +12,7 @@ use tokio::time::sleep;
 use crate::{
     Change, Control, Error, ReviewedChange,
     changes::perform,
+    check::Check,
     connection::Connection,
     object::Object,
     request::Call,
@@ -63,6 +64,10 @@ pub struct DrainPod {
 pub struct DrainPlan {
     /// The pods. The pods of daemon sets and the pods that the node itself starts stay.
     pub pods: Vec<DrainPod>,
+    /// The answers of the API server to the evictions, in the order of the pods. The API
+    /// server checks each eviction alone, so a disruption budget can allow each of them,
+    /// but not all at the same time.
+    pub checks: Vec<Check>,
     pub(crate) node: Object,
 }
 
@@ -96,10 +101,28 @@ pub struct RemainingPod {
 pub(crate) async fn plan(connection: &Connection, node: &str) -> Result<DrainPlan, Error> {
     let node = ObjectRef::new(ResourceType::nodes(), None, node);
     let node = connection.object(&node).await?;
-    Ok(DrainPlan {
-        pods: pods_to_drain(connection, node.name()).await?,
-        node,
-    })
+    let pods = pods_to_drain(connection, node.name()).await?;
+    let checks = stream::iter(&pods)
+        .map(|pod| check_eviction(connection, pod))
+        .buffered(PARALLEL_EVICTIONS)
+        .collect()
+        .await;
+    Ok(DrainPlan { pods, checks, node })
+}
+
+/// Checks the permission, the disruption budgets, and the admission of an eviction.
+async fn check_eviction(connection: &Connection, pod: &DrainPod) -> Check {
+    let eviction = eviction(pod, &DrainOptions::default());
+    let call = Call::post(pod.pod.subresource("eviction"), &eviction).dry_run(true);
+    match connection.value(&call).await {
+        // The drain has nothing to do for a pod that disappeared.
+        Err(Error::NotFound(_) | Error::Conflict { .. }) => Check::Accepted,
+        // The status of a disruption budget also means that the API server is busy.
+        Err(error @ Error::Rejected { code, .. }) if code == TOO_MANY_REQUESTS => {
+            Check::Refused(error)
+        }
+        result => Check::of(result),
+    }
 }
 
 async fn pods_to_drain(connection: &Connection, node: &str) -> Result<Vec<DrainPod>, Error> {
@@ -413,7 +436,7 @@ mod tests {
     }
 
     /// Starts a cluster with one pod on a node. `reply` gets each request with the
-    /// number of equal requests before it.
+    /// number of equal requests before it. A check of an eviction does not count.
     fn serve(reply: impl Fn(&Request, usize) -> Reply + Send + Sync + 'static) -> FakeServer {
         const NODE: &str = "/api/v1/nodes/node-a";
         const PODS: &str = "/api/v1/pods";
@@ -425,6 +448,10 @@ mod tests {
                          "status": {"phase": "Running"}});
         let state = Mutex::new((HashMap::new(), vec![pod]));
         FakeServer::start(move |request, answer| {
+            if request.query == "dryRun=All" {
+                let status = json!({"kind": "Status", "status": "Success"});
+                return answer.json(200, &status);
+            }
             let mut state = state.lock().unwrap();
             let (counts, pods) = &mut *state;
             let kind = (request.method.clone(), request.path.clone());
@@ -482,7 +509,50 @@ mod tests {
         assert_eq!(last, Some(done));
         let requests = server.requests();
         let count = |method: &str| requests.iter().filter(|it| it.method == method).count();
-        assert_eq!((count("PATCH"), count("POST")), (2, 2));
+        // The first request with POST is the check of the plan.
+        assert_eq!((count("PATCH"), count("POST")), (2, 3));
+    }
+
+    #[test]
+    fn a_plan_shows_the_evictions_that_the_cluster_refuses() {
+        let codes = [("web", 429), ("db", 403), ("gone", 404), ("api", 201)];
+        let server = FakeServer::start(move |request, answer| {
+            if request.path == "/api/v1/nodes/node-a" {
+                let metadata = json!({"name": "node-a"});
+                let node = json!({"apiVersion": "v1", "kind": "Node", "metadata": metadata});
+                return answer.json(200, &node);
+            }
+            if request.method == "GET" {
+                let pods = codes.map(|(name, _)| {
+                    json!({"metadata": {"name": name, "namespace": "shop", "uid": name},
+                           "status": {"phase": "Running"}})
+                });
+                let list = json!({"apiVersion": "v1", "kind": "PodList",
+                                  "metadata": {"resourceVersion": "1"}, "items": pods});
+                return answer.json(200, &list);
+            }
+            assert_eq!(request.query, "dryRun=All");
+            let name = request.path.split('/').nth(6).unwrap();
+            let (_, code) = codes.iter().find(|(pod, _)| *pod == name).unwrap();
+            answer.json(*code, &json!({"kind": "Status", "message": "the reason"}));
+        });
+        let cluster = server.connect();
+        // The protection allows a question.
+        cluster.set_protected(true);
+        let plan = cluster.pods_to_drain("node-a", &Control::default());
+        let reason = "the reason".to_owned();
+        assert_eq!(
+            plan.unwrap().checks,
+            [
+                Check::Refused(Error::Rejected {
+                    code: 429,
+                    message: reason.clone()
+                }),
+                Check::Refused(Error::Forbidden(reason)),
+                Check::Accepted,
+                Check::Accepted,
+            ]
+        );
     }
 
     #[test]

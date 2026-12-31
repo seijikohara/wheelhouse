@@ -1,6 +1,7 @@
 //! Explains a change before the app performs it. Every change of a cluster uses this
 //! dialog.
 
+mod checks;
 mod outcome;
 mod parts;
 mod question;

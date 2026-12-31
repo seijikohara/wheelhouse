@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// The number of pods or fields with their names.
-const NAMES: usize = 6;
+pub(super) const NAMES: usize = 6;
 /// The height of a pod in a list in pixels.
 const POD: f32 = 20.;
 /// The largest height of a list of pods in pixels. A longer list scrolls.
@@ -111,7 +111,7 @@ fn remaining_text(pod: &RemainingPod) -> String {
 }
 
 /// Returns the name of a pod with its namespace. A node has the pods of all namespaces.
-fn pod_text(pod: &ObjectRef) -> String {
+pub(super) fn pod_text(pod: &ObjectRef) -> String {
     match pod.namespace() {
         Some(namespace) => format!("{} in {namespace}", pod.name()),
         None => pod.name().to_owned(),
@@ -581,6 +581,7 @@ impl Render for ReviewDialog {
             .children(obstacle)
             .children(failure)
             .children(rejection)
+            .children(self.render_checks(cx))
             .children(self.diff.as_ref().map(|diff| diff.render(cx)))
             .children(checking)
             .children(lines)

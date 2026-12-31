@@ -11,7 +11,7 @@ use futures_util::{StreamExt as _, stream};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use wheelhouse_core::{
-    Action, Amounts, Change, Changed, ClusterVersion, Control, DebugOptions, DrainOptions,
+    Action, Amounts, Change, Changed, Check, ClusterVersion, Control, DebugOptions, DrainOptions,
     DrainPlan, DrainPod, DrainProgress, Error, Event, ForwardStatus, LogQuery, LogUpdate,
     Measurement, Namespaces, Object, ObjectKey, ObjectRef, PermissionRule, Permissions, Query,
     Release, ReleaseContent, Resource, ResourceType, ReviewedChange, Revision, Row, Section,
@@ -47,6 +47,8 @@ struct State {
     damaged_releases: Vec<(&'static str, u32)>,
     /// The errors of the next changes by the text of the call.
     failures: HashMap<String, Error>,
+    /// The answers to the checks of a deletion or of an eviction by the name of the object.
+    checks: HashMap<String, Check>,
     /// The reason why no watch receives objects.
     interruption: Option<Error>,
 }
@@ -140,6 +142,11 @@ impl InventedCluster {
     /// objects. The text of a drain has only the node.
     pub fn fail(&self, call: &str, error: Error) {
         lock(&self.state).failures.insert(call.to_owned(), error);
+    }
+
+    /// Selects the answer to the check of a deletion or of an eviction.
+    pub fn answer_check(&self, name: &str, check: Check) {
+        lock(&self.state).checks.insert(name.to_owned(), check);
     }
 
     /// Gives each pod files that a drain deletes.
@@ -686,7 +693,12 @@ impl Api for InventedCluster {
     fn preview(&self, change: &Change, _: &Control) -> Result<ReviewedChange, Error> {
         lock(&self.state).previews.push(changes::describe(change));
         let effect = changes::apply(change, &|reference| self.find(reference))?;
-        Ok(ReviewedChange::invented(change.clone(), effect))
+        let reviewed = ReviewedChange::invented(change.clone(), effect);
+        let Change::Delete { object, .. } = change else {
+            return Ok(reviewed);
+        };
+        let check = lock(&self.state).checks.get(object.name()).cloned();
+        Ok(reviewed.with_invented_check(check.unwrap_or_default()))
     }
 
     fn perform(&self, reviewed: &ReviewedChange, control: &Control) -> Result<Vec<Changed>, Error> {
@@ -751,7 +763,13 @@ impl Api for InventedCluster {
             let pod = ObjectRef::new(ResourceType::pods(), pod.namespace(), pod.name());
             DrainPod::invented(pod, state.has_local_data, false)
         });
-        Ok(DrainPlan::invented(node, pods.collect()))
+        let mut plan = DrainPlan::invented(node, pods.collect());
+        for (pod, check) in plan.pods.iter().zip(&mut plan.checks) {
+            if let Some(answer) = state.checks.get(pod.pod.name()) {
+                check.clone_from(answer);
+            }
+        }
+        Ok(plan)
     }
 
     fn drain(

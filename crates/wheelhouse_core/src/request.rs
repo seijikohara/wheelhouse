@@ -5,7 +5,7 @@ use kube::client::Body;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
 
-use crate::{Error, protection::is_change};
+use crate::{Error, check::with_dry_run, protection::is_change};
 
 /// The name of this program in the managed fields of the changed objects.
 pub(crate) const FIELD_MANAGER: &str = "wheelhouse";
@@ -51,6 +51,8 @@ pub(crate) struct Call {
     accept: &'static str,
     content_type: &'static str,
     body: Vec<u8>,
+    /// Whether the options of the deletion ask for a dry run.
+    is_checked_deletion: bool,
 }
 
 impl Call {
@@ -62,6 +64,7 @@ impl Call {
             accept: JSON,
             content_type: JSON,
             body: Vec::new(),
+            is_checked_deletion: false,
         }
     }
 
@@ -75,6 +78,15 @@ impl Call {
 
     pub fn delete(path: impl Into<String>, body: &Value) -> Self {
         Self::new(Method::DELETE, path).body(body)
+    }
+
+    /// Asks whether the API server accepts a deletion. The API server ignores the
+    /// parameter of a deletion with options, so the options contain the dry run too.
+    pub fn check_deletion(path: impl Into<String>, options: &Value) -> Self {
+        Self {
+            is_checked_deletion: true,
+            ..Self::delete(path, &with_dry_run(options)).dry_run(true)
+        }
     }
 
     pub fn patch(path: impl Into<String>, kind: PatchKind, body: &Value) -> Self {
@@ -126,7 +138,7 @@ impl Call {
 
     /// Returns whether the request can change the cluster.
     pub fn is_change(&self) -> bool {
-        is_change(&self.method, &self.path, &self.query)
+        !self.is_checked_deletion && is_change(&self.method, &self.path, &self.query)
     }
 
     /// Adds to an error that the result of a change is not known.
@@ -184,6 +196,19 @@ mod tests {
             "/api/v1/pods?labelSelector=app%20in%20%28a%2Cb%29%2Ctier%21%3Ddb&limit=5"
         );
         assert_eq!(encode("system:node/a b"), "system%3Anode%2Fa%20b");
+    }
+
+    #[test]
+    fn the_check_of_a_deletion_changes_nothing() {
+        let options = json!({"kind": "DeleteOptions", "preconditions": {"uid": "1"}});
+        let check = Call::check_deletion("/api/v1/namespaces/shop/pods/web", &options);
+        assert!(!check.is_change());
+        let body: Value = serde_json::from_slice(&check.body).unwrap();
+        assert_eq!(
+            body,
+            json!({"kind": "DeleteOptions", "preconditions": {"uid": "1"}, "dryRun": ["All"]})
+        );
+        assert!(Call::delete("/api/v1/namespaces/shop/pods/web", &options).is_change());
     }
 
     #[test]

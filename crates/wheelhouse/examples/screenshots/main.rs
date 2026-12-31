@@ -34,7 +34,7 @@ use wheelhouse::{
     theme,
     ui::Shell,
 };
-use wheelhouse_core::{Control, Error, ObjectRef, RemainingPod};
+use wheelhouse_core::{Check, Control, Error, ObjectRef, RemainingPod};
 
 const WINDOW: Size<Pixels> = size(px(1_440.), px(900.));
 /// The home folder of the user of the invented clusters. It does not exist on this Mac.
@@ -192,6 +192,19 @@ const OTHER: &[(&str, Act)] = &[
     ("other-delete", |scene| {
         scene.open("staging")?;
         scene.press("cmd-2 down shift-down shift-down cmd-backspace")
+    }),
+    ("other-delete-refused", |scene| {
+        scene.open("staging")?;
+        let forbidden = Error::Forbidden(
+            "deployments.apps \"api\" is forbidden: User \"mina\" cannot delete resource \
+             \"deployments\" in API group \"apps\" in the namespace \"shop\""
+                .to_owned(),
+        );
+        let reason = "admission webhook \"policy.example.com\" does not support dry run";
+        let staging = &scene.engine.staging;
+        staging.answer_check("api", Check::Refused(forbidden));
+        staging.answer_check("cart", Check::Unavailable(reason.to_owned()));
+        scene.press("cmd-3 down shift-down shift-down cmd-backspace")
     }),
     ("other-drain", |scene| {
         scene.open("staging")?;

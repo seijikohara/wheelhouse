@@ -340,12 +340,19 @@ Every change opens a dialog first. Nothing happens until you confirm it.
 | Part of the dialog | Content |
 | --- | --- |
 | Explanation | What Kubernetes does, and how many pods the change affects |
+| **The cluster refuses … now** | The objects that the cluster does not delete or evict at the moment, each with the reason. Present for a deletion and a drain. |
 | Differences | The lines that change. Present for edited, applied, and rolled back objects, for values, and for each new attempt after a failure. |
 | **The same change in a terminal** | A command that does the same. A value of a Secret appears as `<value>`. |
 
 The cluster checks most changes with a server-side dry run.
 The check applies the rules of the cluster, but the cluster does not store the result.
 If the cluster rejects the change, the dialog shows the reason.
+
+A deletion and a drain have their own rules, because the answer of the cluster can change at any time:
+
+- **Refusal:** The dialog lists each refused object with its reason, such as a missing permission, a disruption budget, or an admission webhook. You can confirm the change anyway.
+- **No answer:** The text **The cluster did not check …** names the reason. One reason is an admission webhook without support for a dry run.
+- **Objects of extension servers:** Wheelhouse does not ask for a check, because an extension server could delete the object during the check. If you cannot read the APIService of a custom type, the same rule applies.
 
 Wheelhouse changes only the objects that you reviewed.
 If another object has the same name when you confirm, it stays as it is, and you must review the change again.
@@ -370,10 +377,10 @@ After some changes, a message with the button **Undo** appears for 20 seconds. T
 | **Pause…**, **Continue…** | Stops or restarts the schedule of a CronJob. A job that runs continues. | Yes | Yes |
 | **Run again…** | Starts a copy of a job with a new name. | No | Yes |
 | **Cordon…**, **Uncordon…** | Closes or opens a node for new pods. The present pods continue. | Yes | Yes |
-| **Drain…** | Closes a node, and stops its pods. The pods of DaemonSets stay. | Only the closed node opens again. | No |
+| **Drain…** | Closes a node, and stops its pods. The pods of DaemonSets stay. | Only the closed node opens again. | Yes, each pod alone |
 | **Edit**, **Apply YAML…** | Changes or creates objects. | Yes, but not after the creation of an object | Yes |
 | **Add a value…**, **Change the value…**, **Remove the value…** | Changes one value of a ConfigMap or a Secret. | Yes | Yes |
-| **Delete…** | Deletes the selected objects and the objects that they own. | No | No |
+| **Delete…** | Deletes the selected objects and the objects that they own. | No | Yes |
 
 To delete a namespace or a custom type, you must enter its name, because the deletion also removes all its objects.
 You can delete only one of them at a time.
@@ -409,7 +416,8 @@ To replace the value anyway, turn on **Take over the fields that other programs 
 
 ### Drain a node
 
-The dialog lists the pods that the drain stops.
+The dialog lists the pods that the drain stops, and the pods that the cluster does not evict now.
+The cluster checks each pod alone. A disruption budget can thus allow each pod, but not all pods at the same time.
 A drain respects the disruption budgets. The dialog shows which budget makes it wait.
 You must allow two effects separately:
 

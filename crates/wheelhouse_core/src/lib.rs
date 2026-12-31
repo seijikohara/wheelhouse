@@ -38,6 +38,7 @@
 
 mod access;
 mod changes;
+mod check;
 mod cluster;
 #[cfg(test)]
 mod cluster_tests;
@@ -76,6 +77,7 @@ mod watch;
 
 pub use access::{Action, PermissionRule, Permissions};
 pub use changes::{Change, Changed, Propagation, ReviewedChange};
+pub use check::Check;
 pub use cluster::{Cluster, ClusterVersion};
 pub use collection::{Collection, Keyed, Update, WatchState};
 pub use control::Control;

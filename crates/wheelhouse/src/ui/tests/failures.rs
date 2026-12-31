@@ -1,7 +1,7 @@
 //! Tests of the changes that did not run, or whose result is not known.
 
 use gpui_kit::{ClipboardItem, KeyDownEvent, Keystroke};
-use wheelhouse_core::{Control, RemainingPod};
+use wheelhouse_core::{Check, Control, RemainingPod};
 
 use super::*;
 use crate::{engine::Api as _, testing::context};
@@ -520,6 +520,58 @@ fn a_drain_names_its_pods(cx: &mut TestAppContext) {
     app.wait(Duration::from_secs(1));
     let call = format!("drain node-a with {} pods", names.len());
     assert_eq!(app.calls(), [call]);
+}
+
+#[gpui_kit::test]
+fn a_drain_shows_the_pods_that_the_cluster_keeps(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let names = app.pods_on("node-a");
+    let budget = Error::Rejected {
+        code: 429,
+        message: "The disruption budget guard needs 2 healthy pods".to_owned(),
+    };
+    let staging = app.engine.staging.clone();
+    staging.answer_check(&names[0], Check::Refused(budget));
+    app.run(ObjectCommand::Drain, app.object("Node", "node-a"));
+    let checks = app.shown_in("review-checks");
+    let start = format!("The cluster refuses 1 of {} evictions now", names.len());
+    assert!(checks.starts_with(&start), "{checks}");
+    assert!(
+        checks.contains(&names[0]) && checks.contains("budget guard"),
+        "{checks}"
+    );
+    // The drain waits for the budget, so the user can start it.
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_deletion_shows_the_answer_of_the_cluster_for_each_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.run(ObjectCommand::Delete, app.object("Deployment", "cart"));
+    assert!(!app.has("review-checks"));
+    app.press("escape");
+    app.wait(Duration::from_secs(1));
+
+    let staging = app.engine.staging.clone();
+    let forbidden = Error::Forbidden("deployments is forbidden".to_owned());
+    staging.answer_check("web", Check::Refused(forbidden));
+    staging.answer_check("api", Check::Unavailable("The webhook a is old".to_owned()));
+    let objects = ["api", "web", "cart"].map(|name| app.object("Deployment", name));
+    app.run_all(ObjectCommand::Delete, &objects);
+    let checks = app.shown_in("review-checks");
+    assert_eq!(
+        checks,
+        "The cluster refuses 1 of 3 deletions now. \
+         web: You have no permission: deployments is forbidden. \
+         The cluster did not check 1 of 3 deletions. The webhook a is old"
+    );
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls().len(), 3);
 }
 
 #[gpui_kit::test]

@@ -183,7 +183,7 @@ A real cluster needs more time, because the network is slower.
 - **Authentication programs:** Wheelhouse runs the program that your kubeconfig names. Install it, and make it available in the `PATH` of your login shell.
 - **Unsupported authentication:** Wheelhouse cannot use a program that needs a terminal. The old `gcp` and `azure` providers do not work.
 - **The `oidc` provider:** macOS must trust the certificate of the identity provider, because Wheelhouse ignores `idp-certificate-authority` in the kubeconfig.
-- **Changes without a check:** The cluster does not check a deletion, a drain, or a change of a Helm release before you confirm it.
+- **Changes without a check:** The cluster does not check a change of a Helm release before you confirm it. It cannot check the deletion of an object that an extension server stores.
 - **Changes without an undo:** You cannot undo a restart, a deletion, a new job, or a change of a Helm release.
 - **Problems:** The explanations cover common causes. Wheelhouse examines only the selected namespaces and the types that you can read.
 - **CPU and memory:** The cluster needs [metrics-server](https://github.com/kubernetes-sigs/metrics-server) for these values.

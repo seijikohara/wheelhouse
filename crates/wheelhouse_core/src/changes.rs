@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Error, FieldConflict,
+    check::{Check, check_deletion},
     connection::Connection,
     discovery::discover,
     error::missing,
@@ -171,6 +172,7 @@ pub struct ReviewedChange {
     /// means that the object did not exist.
     seen: Vec<Option<Object>>,
     effect: Vec<Changed>,
+    check: Check,
 }
 
 impl ReviewedChange {
@@ -179,7 +181,13 @@ impl ReviewedChange {
             change,
             seen,
             effect,
+            check: Check::Accepted,
         }
+    }
+
+    /// Adds the answer of the API server to a deletion.
+    pub(crate) fn with_check(self, check: Check) -> Self {
+        Self { check, ..self }
     }
 
     /// Returns the change.
@@ -191,6 +199,12 @@ impl ReviewedChange {
     pub fn effect(&self) -> &[Changed] {
         &self.effect
     }
+
+    /// Returns whether the API server accepts the change. Only a deletion has another
+    /// answer than [`Check::Accepted`], because the preview of each other change fails.
+    pub fn check(&self) -> &Check {
+        &self.check
+    }
 }
 
 /// Shows the effect of a change, and changes nothing.
@@ -200,11 +214,17 @@ pub(crate) async fn preview(
     change: &Change,
 ) -> Result<ReviewedChange, Error> {
     let outcomes = run(connection, default_namespace, change, None).await?;
-    let (seen, effect) = outcomes
-        .into_iter()
-        .map(|outcome| (outcome.seen, outcome.changed))
-        .unzip();
-    Ok(ReviewedChange::new(change.clone(), seen, effect))
+    let mut check = Check::Accepted;
+    let mut seen = Vec::new();
+    let mut effect = Vec::new();
+    for outcome in outcomes {
+        seen.push(outcome.seen);
+        effect.push(outcome.changed);
+        if outcome.check != Check::Accepted {
+            check = outcome.check;
+        }
+    }
+    Ok(ReviewedChange::new(change.clone(), seen, effect).with_check(check))
 }
 
 /// Runs a change. The function fails if an object is not the one that the user saw.
@@ -225,6 +245,7 @@ pub(crate) async fn perform(
 struct Outcome {
     seen: Option<Object>,
     changed: Changed,
+    check: Check,
 }
 
 impl From<Changed> for Outcome {
@@ -232,6 +253,7 @@ impl From<Changed> for Outcome {
         Self {
             seen: changed.before.clone(),
             changed,
+            check: Check::Accepted,
         }
     }
 }
@@ -442,6 +464,7 @@ impl Changer<'_> {
                 before: None,
                 after: Some(after),
             },
+            check: Check::Accepted,
         })
     }
 
@@ -599,20 +622,29 @@ impl Changer<'_> {
         if let Some(seconds) = grace_seconds {
             options["gracePeriodSeconds"] = seconds.into();
         }
-        // A preview must not send a deletion. The API server ignores the parameter
-        // for a preview if the request has options.
-        if self.seen.is_some() {
+        let check = if self.seen.is_none() {
+            check_deletion(self.connection, object, &options).await
+        } else {
             let result = self.connection.value(&Call::delete(&*path, &options)).await;
             if let Err(Error::Conflict { .. }) = result {
                 self.read(object, &path, Same::Object).await?;
             }
             result?;
+            Check::Accepted
+        };
+        // The object can disappear after the first look.
+        if let Check::Refused(error @ Error::NotFound(_)) = check {
+            return Err(error);
         }
-        Ok(Outcome::from(Changed {
+        let changed = Changed {
             object: object.clone(),
             before: Some(before),
             after: None,
-        }))
+        };
+        Ok(Outcome {
+            check,
+            ..Outcome::from(changed)
+        })
     }
 
     async fn restart(&self, object: &ObjectRef) -> Result<Outcome, Error> {

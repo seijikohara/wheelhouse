@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    Content, DrainOptions, Object, Propagation, ReviewedChange, ShellOptions, testing::PATIENCE,
+    Check, Content, DrainOptions, DrainPlan, Object, Propagation, ReviewedChange, ShellOptions,
+    testing::PATIENCE,
 };
 
 fn deployments() -> ResourceType {
@@ -415,6 +416,50 @@ fn start_node(test: &TestCluster) -> String {
 
 #[test]
 #[ignore = "needs a disposable cluster"]
+fn the_check_of_a_deletion_keeps_the_object() {
+    let test = TestCluster::new("check");
+    let cluster = test.connect();
+    let control = Control::default();
+    let group = format!("{}.example.com", test.namespace);
+    test.apply(&format!(
+        "apiVersion: v1\nkind: ConfigMap\nmetadata: {{name: a}}\n---\n\
+         apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\n\
+         metadata: {{name: shops.{group}}}\nspec:\n  group: {group}\n  scope: Namespaced\n  \
+         names: {{kind: Shop, plural: shops}}\n  \
+         versions: [{{name: v1, served: true, storage: true, \
+         schema: {{openAPIV3Schema: {{type: object}}}}}}]\n"
+    ));
+    let definition = format!("crd/shops.{group}");
+    test.kubectl(&["wait", "--for=condition=Established", &definition]);
+    test.apply(&format!(
+        "apiVersion: {group}/v1\nkind: Shop\nmetadata: {{name: a}}\n"
+    ));
+    for resource in [
+        ResourceType::namespaced("", "v1", "ConfigMap", "configmaps"),
+        ResourceType::namespaced(&group, "v1", "Shop", "shops"),
+    ] {
+        let object = test.reference(resource, "a");
+        let uid = cluster.object(&object, &control).unwrap().uid().to_owned();
+        for grace_seconds in [None, Some(0)] {
+            let reviewed = cluster
+                .preview(
+                    &Change::Delete {
+                        object: object.clone(),
+                        propagation: Propagation::Background,
+                        grace_seconds,
+                    },
+                    &control,
+                )
+                .unwrap();
+            assert_eq!(reviewed.check(), &Check::Accepted);
+        }
+        assert_eq!(cluster.object(&object, &control).unwrap().uid(), uid);
+    }
+    test.kubectl(&["delete", &definition]);
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
 fn a_drain_respects_the_disruption_budgets() {
     let test = TestCluster::new("drain");
     let cluster = test.connect();
@@ -434,8 +479,14 @@ fn a_drain_respects_the_disruption_budgets() {
         (test.get("pdb/guard")["status"]["currentHealthy"] == 2).then_some(())
     });
     let plan = || cluster.pods_to_drain(&node, &control).unwrap();
-    let pods = plan().pods;
+    let DrainPlan { pods, checks, .. } = plan();
     assert_eq!(pods.len(), 2);
+    for check in checks {
+        assert!(
+            matches!(&check, Check::Refused(error) if error.to_string().contains("guard")),
+            "{check:?}"
+        );
+    }
     assert!(
         pods.iter()
             .all(|pod| !pod.has_local_data && !pod.is_unmanaged)

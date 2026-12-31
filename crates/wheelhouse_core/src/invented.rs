@@ -5,7 +5,7 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::{
-    Change, Changed, DrainPlan, DrainPod, Object, ObjectRef, ProgramMessage, ReviewedChange,
+    Change, Changed, Check, DrainPlan, DrainPod, Object, ObjectRef, ProgramMessage, ReviewedChange,
     Revision,
 };
 
@@ -14,6 +14,11 @@ impl ReviewedChange {
     pub fn invented(change: Change, effect: Vec<Changed>) -> Self {
         let seen = effect.iter().map(|changed| changed.before.clone());
         Self::new(change, seen.collect(), effect)
+    }
+
+    /// Adds the answer of an invented cluster to a deletion.
+    pub fn with_invented_check(self, check: Check) -> Self {
+        self.with_check(check)
     }
 }
 
@@ -55,6 +60,7 @@ impl DrainPlan {
     pub fn invented(node: &str, pods: Vec<DrainPod>) -> Self {
         let node = json!({"apiVersion": "v1", "kind": "Node", "metadata": {"name": node}});
         Self {
+            checks: vec![Check::Accepted; pods.len()],
             pods,
             node: Object::new(node).expect("the node has a type"),
         }
