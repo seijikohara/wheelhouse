@@ -234,7 +234,7 @@ The sidebar lists the types of the cluster. Click a type to see the objects.
 | See the commands of one object | Right-click the row. A frame marks the row, and your selection stays the same. |
 
 - **Right-click on a selected row:** The menu applies to all selected objects.
-- **Deleted objects:** An object that disappears from the list also leaves the selection. The arrow keys continue at the position of the object.
+- **Deleted objects:** An object that disappears from the list also leaves the selection. The arrow keys, <kbd>Page Up</kbd>, and <kbd>Page Down</kbd> continue at the position of the object, also with <kbd>⇧</kbd>.
 - **New objects:** A new object never joins the selection, also after <kbd>⌘A</kbd>.
 
 ### Read the columns

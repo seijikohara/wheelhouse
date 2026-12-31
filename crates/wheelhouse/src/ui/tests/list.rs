@@ -553,3 +553,48 @@ fn the_arrow_keys_move_in_a_menu_after_a_removal(cx: &mut TestAppContext) {
     app.press("down");
     assert_eq!(app.selected_names(), ["f"]);
 }
+
+#[gpui_kit::test]
+fn a_link_replaces_the_position_of_a_removed_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    for name in ["h", "j"] {
+        app.add_config_map(name);
+    }
+    app.click_with(3, Modifiers::none());
+    app.remove_config_map("h");
+    let object = app.object("ConfigMap", "b");
+    app.show(Destination::Object(object, DetailTab::Overview));
+    assert_eq!(app.selected_names(), ["b"]);
+    app.press("down");
+    assert_eq!(app.selected_names(), ["d"]);
+}
+
+#[gpui_kit::test]
+fn all_keys_continue_at_the_position_of_a_removed_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    for name in ["h", "j"] {
+        app.add_config_map(name);
+    }
+    for key in [
+        "down",
+        "up",
+        "shift-down",
+        "shift-up",
+        "pagedown",
+        "pageup",
+        "shift-pagedown",
+        "shift-pageup",
+    ] {
+        app.click_with(2, Modifiers::none());
+        assert_eq!(app.selected_names(), ["f"]);
+        app.remove_config_map("f");
+        app.press(key);
+        assert_eq!(app.selected_names(), ["h"], "{key}");
+        app.add_config_map("f");
+    }
+    // The next keys extend the selection from the new row.
+    app.press("shift-down");
+    assert_eq!(app.selected_names(), ["h", "j"]);
+}

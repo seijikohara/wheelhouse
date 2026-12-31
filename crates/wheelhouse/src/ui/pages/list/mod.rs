@@ -18,7 +18,10 @@ use gpui_kit::{
     ScrollStrategy, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     base::{
         SelectionChange,
-        actions::{SelectDown, SelectUp},
+        actions::{
+            ExtendSelectionDown, ExtendSelectionPageDown, ExtendSelectionPageUp, ExtendSelectionUp,
+            SelectDown, SelectPageDown, SelectPageUp, SelectUp,
+        },
     },
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
@@ -467,6 +470,7 @@ impl ListPage {
         if self.is_stale {
             self.arrange(cx);
         }
+        self.gap = None;
         let row = self.shown.iter().position(|entry| entry.row.key == *key);
         self.change_quietly(
             |this, cx| match row {
@@ -544,7 +548,7 @@ impl ListPage {
 
     /// Continues at the position of a row that disappeared. Without such a row, the table
     /// handles the key.
-    fn resume(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn resume<A>(&mut self, _: &A, window: &mut Window, cx: &mut Context<Self>) {
         // An open menu is a part of the table, and has the focus.
         if !self.focus.is_focused(window) {
             return;
@@ -713,12 +717,14 @@ impl ListPage {
                 cx.stop_propagation();
                 this.select_rows((0..this.shown.len()).collect(), cx);
             }))
-            .capture_action(cx.listener(|this, _: &SelectDown, window, cx| {
-                this.resume(window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &SelectUp, window, cx| {
-                this.resume(window, cx);
-            }))
+            .capture_action(cx.listener(Self::resume::<SelectDown>))
+            .capture_action(cx.listener(Self::resume::<SelectUp>))
+            .capture_action(cx.listener(Self::resume::<SelectPageDown>))
+            .capture_action(cx.listener(Self::resume::<SelectPageUp>))
+            .capture_action(cx.listener(Self::resume::<ExtendSelectionDown>))
+            .capture_action(cx.listener(Self::resume::<ExtendSelectionUp>))
+            .capture_action(cx.listener(Self::resume::<ExtendSelectionPageDown>))
+            .capture_action(cx.listener(Self::resume::<ExtendSelectionPageUp>))
             .child(data_table::table(
                 &self.table,
                 plural(&self.resource),
