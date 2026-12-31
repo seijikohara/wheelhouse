@@ -151,10 +151,15 @@ impl Proposal {
         }
     }
 
-    /// Returns whether the change at a position deletes an object.
-    pub fn is_deletion(&self, index: usize) -> bool {
-        matches!(&self.work, Work::Changes(changes)
-            if matches!(changes.get(index), Some(Change::Delete { .. })))
+    /// Returns the object that the change at a position deletes.
+    pub fn deletion(&self, index: usize) -> Option<&ObjectRef> {
+        let Work::Changes(changes) = &self.work else {
+            return None;
+        };
+        match changes.get(index) {
+            Some(Change::Delete { object, .. }) => Some(object),
+            _ => None,
+        }
     }
 
     /// Returns the name of the object that the change at a position affects.

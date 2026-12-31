@@ -1566,6 +1566,23 @@ fn only_one_namespace_goes_at_a_time(cx: &mut TestAppContext) {
 
 impl TestApp<'_> {
     /// Opens the dialog for the deletion of three deployments, and confirms it.
+    /// Returns the text of the dialog for new YAML.
+    fn manifest_text(&self) -> String {
+        self.shell.read_with(self.cx, |shell, cx| {
+            let dialog = shell.manifest.as_ref().and_then(|dialog| dialog.upgrade());
+            dialog.unwrap().read(cx).text(cx)
+        })
+    }
+
+    /// Clicks the offer to create the deleted objects again, and checks their names.
+    fn create_again(&mut self, deleted: &[&str], others: &[&str]) {
+        self.click("create-again");
+        let text = self.manifest_text();
+        let has = |name: &&&str| text.contains(&format!("\n  name: {name}\n"));
+        assert!(deleted.iter().all(|name| has(&name)), "{text}");
+        assert!(!others.iter().any(|name| has(&name)), "{text}");
+    }
+
     fn delete_three(&mut self) {
         let objects = ["api", "web", "cart"].map(|name| self.object("Deployment", name));
         self.run_all(ObjectCommand::Delete, &objects);
@@ -1592,13 +1609,7 @@ fn a_deleted_object_can_be_created_again(cx: &mut TestAppContext) {
     );
 
     app.click("create-again");
-    let text = |app: &TestApp<'_>| {
-        app.shell.read_with(app.cx, |shell, cx| {
-            let dialog = shell.manifest.as_ref().and_then(|dialog| dialog.upgrade());
-            dialog.unwrap().read(cx).text(cx)
-        })
-    };
-    let shown = text(&app);
+    let shown = app.manifest_text();
     assert!(shown.contains("name: api-credentials") && shown.contains("name: api-settings"));
     assert!(
         !shown.contains("resourceVersion") && !shown.contains("uid"),
@@ -1708,6 +1719,64 @@ fn another_attempt_deletes_only_the_remaining_objects(cx: &mut TestAppContext) {
     app.wait(Duration::from_secs(1));
     assert_eq!(app.calls(), ["delete deployment/web"]);
     assert!(!app.has("perform"));
+    app.create_again(&["api", "web", "cart"], &[]);
+}
+
+#[gpui_kit::test]
+fn a_canceled_deletion_offers_the_deleted_objects(cx: &mut TestAppContext) {
+    for closes_with_key in [false, true] {
+        let mut app = TestApp::new(cx);
+        app.open("staging");
+        let refused = Error::Invalid("a webhook refuses the deletion".to_owned());
+        app.engine.staging.fail("delete deployment/web", refused);
+        app.delete_three();
+        assert!(!app.has("create-again"));
+        if closes_with_key {
+            app.press("escape");
+        } else {
+            app.click("cancel-change");
+        }
+        app.wait(Duration::from_secs(1));
+        app.create_again(&["api", "cart"], &["web"]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_canceled_deletion_without_effect_offers_nothing(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let refused = Error::Invalid("a webhook refuses the deletion".to_owned());
+    app.engine.staging.fail("delete deployment/web", refused);
+    app.run(ObjectCommand::Delete, app.object("Deployment", "web"));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("create-again"));
+    app.run(ObjectCommand::Delete, app.object("Deployment", "web"));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("create-again"));
+}
+
+#[gpui_kit::test]
+fn a_deletion_with_an_unknown_result_offers_its_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let objects = ["api", "web", "cart"].map(|name| app.object("Deployment", name));
+    app.run_all(ObjectCommand::Delete, &objects);
+    let staging = &app.engine.staging;
+    staging.fail("delete deployment/web", lost_answer());
+    let down = Error::Unreachable {
+        server: "https://192.168.4.10:6443".to_owned(),
+        message: "the network is down".to_owned(),
+    };
+    staging.fail("preview delete deployment/web", down);
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    app.create_again(&["api", "web"], &["cart"]);
 }
 
 /// The error of a change whose answer never arrived.
@@ -1755,6 +1824,21 @@ fn an_object_without_an_answer_is_read_again(cx: &mut TestAppContext) {
     app.click("perform");
     app.wait(Duration::from_secs(1));
     assert_eq!(app.calls(), ["delete deployment/cart"]);
+    app.create_again(&["api", "web", "cart"], &[]);
+}
+
+#[gpui_kit::test]
+fn a_single_deletion_without_an_answer_can_be_created_again(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.engine
+        .staging
+        .fail("delete deployment/web", lost_answer());
+    app.run(ObjectCommand::Delete, app.object("Deployment", "web"));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("perform"));
+    app.create_again(&["web"], &[]);
 }
 
 #[gpui_kit::test]

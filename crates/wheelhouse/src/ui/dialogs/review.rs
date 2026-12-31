@@ -183,7 +183,7 @@ fn show(
                 // The library calls this for the Escape key and for a click beside the
                 // dialog. No other place can stop a running change.
                 .on_cancel(move |_, _, cx| !on_leave.read(cx).is_working())
-                .on_close(move |_, _, cx| on_close.update(cx, |this, _| this.dialog = None))
+                .on_close(move |_, window, cx| ReviewDialog::leave(&on_close, window, cx))
                 // The buttons have their own handlers. The wrappers of the library
                 // ignore the keyboard, so Return on Cancel would confirm.
                 .footer(
@@ -193,6 +193,8 @@ fn show(
                                 on_cancel.update(cx, ReviewDialog::stop);
                             } else {
                                 window.close_dialog(cx);
+                                // The library reports only the end that it causes itself.
+                                ReviewDialog::leave(&on_cancel, window, cx);
                             }
                         }))
                         .child(button.on_click(move |_, window, cx| {
@@ -304,6 +306,52 @@ impl ReviewDialog {
             self.stop = Some(Delay::new(cx));
             cx.notify();
         }
+    }
+
+    /// Forgets the dialog that the user closed. After a failure, only the dialog knows the
+    /// content of the objects that are gone, so the app offers to create them again.
+    fn leave(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let offer = this.update(cx, |this, _| {
+            this.dialog = None;
+            this._check = None;
+            Some((this.model.clone(), this.partial_deletion()?))
+        });
+        let Some((model, (title, deleted))) = offer else {
+            return;
+        };
+        // The library still closes the dialog.
+        window.defer(cx, move |window, cx| {
+            offer_new_creation(&model, title, &deleted, window, cx);
+        });
+    }
+
+    /// Returns the objects that a failed deletion removed or can have removed, and the
+    /// message about them.
+    fn partial_deletion(&self) -> Option<(String, Vec<Changed>)> {
+        let State::Failed(failure) = &self.state else {
+            return None;
+        };
+        let proposal = self.proposal.as_ref()?;
+        if !matches!(proposal.undo, Undo::CreateAgain) {
+            return None;
+        }
+        let mut deleted = self.changed.clone();
+        for possible in &self.possible {
+            if deleted.iter().all(|known| known.object != possible.object) {
+                deleted.push(possible.clone());
+            }
+        }
+        let unknown = deleted.len() - self.changed.len();
+        let title = match (failure.total, unknown) {
+            _ if deleted.is_empty() => return None,
+            (1, _) => "The result of the deletion is unknown".to_owned(),
+            (total, 0) => format!("Deleted {} of {total} objects", self.done),
+            (total, unknown) => format!(
+                "Deleted {} of {total} objects. The result for {unknown} more is unknown",
+                self.done
+            ),
+        };
+        Some((title, deleted))
     }
 
     fn title(&self) -> String {
@@ -503,13 +551,28 @@ impl ReviewDialog {
             return false;
         };
         let is_gone = |(index, error): &(usize, Error)| {
-            matches!(error, Error::NotFound(_)) && proposal.is_deletion(*index)
+            matches!(error, Error::NotFound(_)) && proposal.deletion(*index).is_some()
         };
         let (gone, errors): (Vec<_>, Vec<_>) = outcome.errors.into_iter().partition(is_gone);
         let left: Vec<usize> = (0..proposal.count())
             .filter(|index| gone.iter().all(|(gone, _)| gone != index))
             .collect();
         self.done += gone.len();
+        for object in gone
+            .iter()
+            .filter_map(|(index, _)| proposal.deletion(*index))
+        {
+            let mut possible = self.possible.iter();
+            // Without an entry, another person deleted the object.
+            if let Some(position) = possible.position(|deleted| deleted.object == *object) {
+                self.changed.push(self.possible.remove(position));
+            }
+        }
+        // An object that the cluster still has, and does not delete, was never deleted.
+        for present in outcome.results.iter().flat_map(ReviewedChange::effect) {
+            self.possible
+                .retain(|possible| possible.after.is_some() || !is_untouched(possible, present));
+        }
         if left.is_empty() {
             return true;
         }
@@ -786,6 +849,16 @@ fn offer_new_creation(
         model.update(cx, |_, cx| cx.emit(ClusterEvent::CreateAgain(deleted)));
     };
     notices::offer_new_creation(title, create, window, cx);
+}
+
+/// Returns whether an object of a deletion without an answer is still there. `present` is
+/// a later look at an object.
+fn is_untouched(deleted: &Changed, present: &Changed) -> bool {
+    let (Some(before), Some(now)) = (&deleted.before, &present.before) else {
+        return false;
+    };
+    let is_ending = now.json()["metadata"]["deletionTimestamp"].is_string();
+    deleted.object == present.object && before.uid() == now.uid() && !is_ending
 }
 
 /// Returns whether a change has an effect that an undo can remove.

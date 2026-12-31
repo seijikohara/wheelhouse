@@ -409,6 +409,8 @@ While you see all namespaces, only the cluster checks the permissions in a names
 ### Create a deleted object again
 
 After a deletion, a message with the button **Create again…** appears for 20 seconds.
+If the cluster deletes only some of the objects, the message appears when you close the dialog.
+The text then also contains the objects whose result is unknown.
 
 1. Click **Create again…**. The dialog **Apply YAML** shows the objects as they were before the deletion.
 2. Change the text if necessary.

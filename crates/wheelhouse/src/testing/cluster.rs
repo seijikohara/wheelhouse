@@ -155,7 +155,8 @@ impl InventedCluster {
 
     /// Rejects the next change with this text of a call. An unconfirmed error does not
     /// reject the change, but hides the result. A partial error rejects only the later
-    /// objects. The text of a drain has only the node.
+    /// objects. The text of a drain has only the node. The text of a preview starts with
+    /// "preview".
     pub fn fail(&self, call: &str, error: Error) {
         lock(&self.state).failures.insert(call.to_owned(), error);
     }
@@ -707,7 +708,15 @@ impl Api for InventedCluster {
     }
 
     fn preview(&self, change: &Change, _: &Control) -> Result<ReviewedChange, Error> {
-        lock(&self.state).previews.push(changes::describe(change));
+        let call = changes::describe(change);
+        let failure = {
+            let mut state = lock(&self.state);
+            state.previews.push(call.clone());
+            state.failures.remove(&format!("preview {call}"))
+        };
+        if let Some(error) = failure {
+            return Err(error);
+        }
         let effect = changes::apply(change, &|reference| self.find(reference))?;
         let reviewed = ReviewedChange::invented(change.clone(), effect);
         let Change::Delete { object, .. } = change else {
