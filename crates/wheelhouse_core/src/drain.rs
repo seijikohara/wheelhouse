@@ -88,8 +88,8 @@ pub struct DrainProgress {
 pub struct RemainingPod {
     /// The pod.
     pub pod: ObjectRef,
-    /// The answer of the API server that delays the eviction, such as the one about a disruption
-    /// budget. `None` means that the pod ends.
+    /// The answer of the API server that delays the eviction, such as the one about a
+    /// disruption budget. `None` means that the pod ends.
     pub wait_reason: Option<String>,
 }
 
