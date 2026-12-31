@@ -134,6 +134,7 @@ Wheelhouse contains no account and no telemetry. These programs and servers take
 | The API server of a context | After you connect, or after you click **Compare** | All data about the cluster. The app uses the proxy in the kubeconfig. |
 | Your login shell | When the app reads the kubeconfig files | The values of `PATH` and `KUBECONFIG` |
 | The authentication program in the kubeconfig, such as `aws` | When the app needs credentials for the cluster | A token or a certificate. The program can contact other servers. |
+| The identity provider in the kubeconfig | When the token of an `oidc` user expires | A new token, with the refresh token of the kubeconfig |
 | `helm` | Only after you confirm a rollback or the removal of a release | The change of the release |
 
 **Credentials:** Wheelhouse keeps tokens and certificates only in memory. It never writes them, and it never changes a kubeconfig file.
@@ -180,7 +181,8 @@ A real cluster needs more time, because the network is slower.
 
 - **Tested clusters:** The tests use a local cluster with simulated nodes. Amazon EKS, Google GKE, and Azure AKS are untested.
 - **Authentication programs:** Wheelhouse runs the program that your kubeconfig names. Install it, and make it available in the `PATH` of your login shell.
-- **Unsupported authentication:** Wheelhouse cannot use a program that needs a terminal. The old `gcp` and `azure` providers do not work. Wheelhouse does not renew the tokens of the `oidc` provider.
+- **Unsupported authentication:** Wheelhouse cannot use a program that needs a terminal. The old `gcp` and `azure` providers do not work.
+- **The `oidc` provider:** macOS must trust the certificate of the identity provider, because Wheelhouse ignores `idp-certificate-authority` in the kubeconfig.
 - **Changes without a check:** The cluster does not check a deletion, a drain, or a change of a Helm release before you confirm it.
 - **Changes without an undo:** You cannot undo a restart, a deletion, a new job, or a change of a Helm release.
 - **Problems:** The explanations cover common causes. Wheelhouse examines only the selected namespaces and the types that you can read.

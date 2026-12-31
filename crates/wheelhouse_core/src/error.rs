@@ -3,10 +3,10 @@
 use std::{fmt, io, path::PathBuf};
 
 use http::StatusCode;
-use kube::core::Status;
+use kube::{client::AuthError, core::Status};
 use serde_json::Value;
 
-use crate::RemainingPod;
+use crate::{RemainingPod, oidc};
 
 /// The longest part of an unknown response that an error contains, in characters.
 const LONGEST_EXCERPT: usize = 300;
@@ -313,7 +313,8 @@ impl Error {
         };
         let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
         while let Some(error) = current {
-            if error.is::<ProtectedRequest>() {
+            // The app sends no request without the credentials.
+            if error.is::<ProtectedRequest>() || error.is::<AuthError>() {
                 return false;
             }
             if let Some(error) = error.downcast_ref::<hyper_util::client::legacy::Error>() {
@@ -329,10 +330,15 @@ impl Error {
     pub(crate) fn from_kube(error: kube::Error, server: &str) -> Self {
         match error {
             kube::Error::Api(status) => Self::from_status(&status),
-            kube::Error::Service(error) => match error.downcast_ref::<ProtectedRequest>() {
-                Some(ProtectedRequest(context)) => Self::Protected(context.clone()),
-                None => Self::from_transport(&*error, server),
-            },
+            kube::Error::Service(error) => {
+                if let Some(ProtectedRequest(context)) = error.downcast_ref() {
+                    return Self::Protected(context.clone());
+                }
+                match error.downcast::<AuthError>() {
+                    Ok(error) => Self::from_auth(*error),
+                    Err(error) => Self::from_transport(&*error, server),
+                }
+            }
             kube::Error::HyperError(error) => Self::from_transport(&error, server),
             kube::Error::UpgradeConnection(error) => Self::Rejected {
                 code: 0,
@@ -342,17 +348,27 @@ impl Error {
                 server: server.to_owned(),
                 message: error.to_string(),
             },
-            kube::Error::Auth(error) => Self::NotPossible(match error {
-                kube::client::AuthError::ReadTokenFile(error, path) => {
-                    format!("The token file {} cannot be read: {error}", path.display())
-                }
-                _ => "The credentials in the kubeconfig are not valid".to_owned(),
-            }),
+            kube::Error::Auth(error) => Self::from_auth(error),
             kube::Error::HttpError(_) => {
                 Self::NotPossible("The request contains characters that are not valid".to_owned())
             }
             _ => Self::UnknownResponse("the request".to_owned()),
         }
+    }
+
+    fn from_auth(error: AuthError) -> Self {
+        Self::NotPossible(match error {
+            AuthError::Oidc(error) => return oidc::explain(&error),
+            AuthError::ReadTokenFile(error, path) => {
+                format!("The token file {} cannot be read: {error}", path.display())
+            }
+            _ => "The credentials in the kubeconfig are not valid".to_owned(),
+        })
+    }
+
+    /// Returns whether the app got no credentials for a request.
+    pub(crate) fn is_failed_sign_in(error: &kube::Error) -> bool {
+        matches!(error, kube::Error::Service(error) if error.is::<AuthError>())
     }
 }
 

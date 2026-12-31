@@ -57,6 +57,7 @@ mod kubeconfig;
 mod lines;
 mod logs;
 mod object;
+mod oidc;
 mod pods;
 mod process;
 mod protection;

@@ -19,7 +19,7 @@ use jiff::Timestamp;
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
     Api,
-    client::{Body, ConfigExt as _},
+    client::{Body, ConfigExt as _, middleware::AuthLayer},
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -35,6 +35,7 @@ use crate::{
     control::record_change,
     credentials::{CredentialProgram, is_expiring},
     object::Object,
+    oidc::{self, OidcUser},
     protection::Protection,
     request::Call,
     resource::ObjectRef,
@@ -67,6 +68,7 @@ pub(crate) struct Connection {
     /// The settings without the credentials of the program.
     config: kube::Config,
     program: Option<CredentialProgram>,
+    oidc: Option<OidcUser>,
     pub protection: Protection,
     state: Mutex<State>,
     /// The number of calls of [`Self::renew`]. A change ends the open streams.
@@ -95,6 +97,19 @@ struct Failure {
     until: Instant,
 }
 
+impl State {
+    /// Delays the next sign-in after a failure.
+    fn fail(&mut self, error: Error) {
+        let count = self.failure.as_ref().map_or(0, |failure| failure.count);
+        let pause = SIGN_IN_PAUSE * 2_u32.saturating_pow(count);
+        self.failure = Some(Failure {
+            error,
+            count: count + 1,
+            until: Instant::now() + pause.min(LONGEST_SIGN_IN_PAUSE),
+        });
+    }
+}
+
 impl Connection {
     /// Reads the settings of a context. The function sends no request.
     pub async fn new(
@@ -105,7 +120,7 @@ impl Connection {
         let mut config = context.read_config().await?;
         let program = CredentialProgram::take(&mut config.auth_info, environment)?;
         if let Some(provider) = &config.auth_info.auth_provider
-            && provider.name != "oidc"
+            && provider.name != oidc::PROVIDER
         {
             return Err(Error::NotPossible(format!(
                 "Kubernetes removed the authentication provider {:?}. Create the context \
@@ -114,6 +129,7 @@ impl Connection {
             )));
         }
         Ok(Self {
+            oidc: OidcUser::of(context, &config.auth_info),
             config,
             program,
             protection: Protection::new(&context.name, is_protected),
@@ -166,13 +182,7 @@ impl Connection {
                 Ok(ready)
             }
             Err(error) => {
-                let count = state.failure.as_ref().map_or(0, |failure| failure.count);
-                let pause = SIGN_IN_PAUSE * 2_u32.saturating_pow(count);
-                state.failure = Some(Failure {
-                    error: error.clone(),
-                    count: count + 1,
-                    until: Instant::now() + pause.min(LONGEST_SIGN_IN_PAUSE),
-                });
+                state.fail(error.clone());
                 Err(error)
             }
         }
@@ -181,13 +191,17 @@ impl Connection {
     async fn sign_in(&self, id: u64) -> Result<Ready, Error> {
         let mut config = self.config.clone();
         let mut expires_at = None;
+        let mut token = None;
         if let Some(program) = &self.program {
             let credentials = program.sign_in().await?;
             expires_at = credentials.expires_at;
             credentials.add_to(&mut config.auth_info);
         }
+        if let Some(user) = &self.oidc {
+            token = Some(user.layer(&self.server()).await?);
+        }
         Ok(Ready {
-            client: build_client(&config, &self.protection)
+            client: build_client(&config, token.as_deref(), &self.protection)
                 .map_err(|error| Error::from_kube(error, &self.server()))?,
             id,
             expires_at,
@@ -204,6 +218,24 @@ impl Connection {
         }
     }
 
+    /// Explains an error of the client `id`. If the renewal of the token failed, the
+    /// next request waits before another attempt.
+    async fn explain(&self, id: u64, error: kube::Error) -> Error {
+        let is_failed_sign_in = Error::is_failed_sign_in(&error);
+        let error = Error::from_kube(error, &self.server());
+        if is_failed_sign_in {
+            let mut state = self.state.lock().await;
+            if let Some(ready) = &mut state.ready
+                && ready.id == id
+                && !is_expiring(ready.expires_at)
+            {
+                ready.expires_at = Some(Timestamp::MIN);
+                state.fail(error.clone());
+            }
+        }
+        error
+    }
+
     /// Sends a request, and returns an answer with a successful status.
     async fn send(&self, call: &Call, is_stream: bool) -> Result<Response<Body>, Error> {
         let mut can_sign_in = self.program.is_some();
@@ -218,7 +250,7 @@ impl Connection {
                 Ok(Ok(response)) => response,
                 Ok(Err(error)) => {
                     let has_arrived = Error::has_arrived(&error);
-                    let error = Error::from_kube(error, &self.server());
+                    let error = self.explain(ready.id, error).await;
                     return Err(match has_arrived {
                         true => call.doubt(error),
                         false => error,
@@ -318,8 +350,11 @@ impl Connection {
             let pods = Api::namespaced(ready.client, namespace);
             let result = timeout(ANSWER_TIMEOUT, open(pods))
                 .await
-                .map_err(|_| self.no_answer())?
-                .map_err(|error| Error::from_kube(error, &self.server()));
+                .map_err(|_| self.no_answer())?;
+            let result = match result {
+                Ok(connection) => Ok(connection),
+                Err(error) => Err(self.explain(ready.id, error).await),
+            };
             if let Err(Error::Unauthorized) = result {
                 self.reject(ready.id).await;
                 if std::mem::take(&mut can_sign_in) {
@@ -362,8 +397,13 @@ fn requested_pause(response: &Response<Body>) -> Option<Duration> {
 }
 
 /// Builds a client. The kube crate can build one, too, but without the checks of
-/// silent connections and without the protection.
-fn build_client(config: &kube::Config, protection: &Protection) -> kube::Result<kube::Client> {
+/// silent connections and without the protection. The layer `token` replaces the
+/// authentication in the settings.
+fn build_client(
+    config: &kube::Config,
+    token: Option<&AuthLayer>,
+    protection: &Protection,
+) -> kube::Result<kube::Client> {
     set_cryptography();
     let mut connector = HttpConnector::new();
     connector.enforce_http(false);
@@ -374,7 +414,7 @@ fn build_client(config: &kube::Config, protection: &Protection) -> kube::Result<
     connector.set_keepalive_retries(Some(KEEPALIVE_RETRIES));
 
     let Some(proxy) = &config.proxy_url else {
-        return finish_client(connector, config, protection);
+        return finish_client(connector, config, token, protection);
     };
     match proxy.scheme_str() {
         Some("http") => {
@@ -382,11 +422,14 @@ fn build_client(config: &kube::Config, protection: &Protection) -> kube::Result<
             if let Some(credentials) = proxy_credentials(proxy) {
                 tunnel = tunnel.with_auth(credentials);
             }
-            finish_client(tunnel, config, protection)
+            finish_client(tunnel, config, token, protection)
         }
-        Some("socks5" | "socks5h") => {
-            finish_client(SocksV5::new(proxy.clone(), connector), config, protection)
-        }
+        Some("socks5" | "socks5h") => finish_client(
+            SocksV5::new(proxy.clone(), connector),
+            config,
+            token,
+            protection,
+        ),
         _ => Err(kube::Error::ProxyProtocolUnsupported {
             proxy_url: Box::new(proxy.clone()),
         }),
@@ -417,6 +460,7 @@ fn proxy_credentials(proxy: &http::Uri) -> Option<HeaderValue> {
 fn finish_client<C>(
     connector: C,
     config: &kube::Config,
+    token: Option<&AuthLayer>,
     protection: &Protection,
 ) -> kube::Result<kube::Client>
 where
@@ -428,11 +472,15 @@ where
         .pool_idle_timeout(IDLE_TIMEOUT)
         .build::<_, Body>(connector);
     let protection = protection.clone();
+    let own = match token {
+        Some(_) => None,
+        None => config.auth_layer()?,
+    };
     let service = ServiceBuilder::new()
         .filter(move |request| protection.check(request))
         .layer(config.base_uri_layer())
         .layer(DecompressionLayer::new())
-        .option_layer(config.auth_layer()?)
+        .option_layer(token.or(own.as_ref()))
         .layer(config.extra_headers_layer()?)
         .map_err(BoxError::from)
         .service(client);

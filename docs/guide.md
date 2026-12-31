@@ -84,6 +84,16 @@ If the sign-in fails, Wheelhouse shows a command for these programs:
 
 Run the command in a terminal, and click **Try again**.
 
+### Sign in with an identity provider
+
+A user in a kubeconfig file can have the authentication provider `oidc`.
+Wheelhouse uses the `id-token` of the user. After its end, Wheelhouse requests a new token with the `refresh-token`.
+
+- **Storage:** Wheelhouse keeps the new tokens only in memory, and never writes them to the kubeconfig file.
+- **Refresh tokens for one use:** Some identity providers accept a refresh token only once. `kubectl` then needs a new sign-in after Wheelhouse used the token.
+- **Certificate:** macOS must trust the certificate of the identity provider. Wheelhouse ignores `idp-certificate-authority` in the kubeconfig file.
+- **After a new sign-in:** Select **File** > **Reconnect**. Wheelhouse then reads the tokens of the kubeconfig file again.
+
 ## Protect a cluster
 
 Wheelhouse refuses all changes of a protected context.
@@ -521,6 +531,7 @@ A dialog or a page shows the text of an error. Part of the text comes from the c
 | **The context … leads to … now** | The kubeconfig file changed after you selected the context. Click **Select the context again**, check the address, and connect again. |
 | **The program … is not installed** | Install the program. Make sure that your login shell finds it in its `PATH`. |
 | **… returned no credentials** | [Sign in](#sign-in-with-a-program) in a terminal, and click **Try again**. |
+| **`oidc` returned no credentials** | Sign in with the program that writes the kubeconfig file, and select **File** > **Reconnect**. |
 | **The program needs a terminal** | Use another way to sign in. Wheelhouse cannot show the questions of a program. |
 | **Kubernetes removed the authentication provider …** | Create the context again with the current tools of your cloud. |
 | **The cluster rejected your credentials** | Sign in again, and select **File** > **Reconnect**. |
