@@ -1,11 +1,14 @@
 # Contribute to Wheelhouse
 
-This document is for Rust developers who want to change Wheelhouse.
+The document is for Rust developers who want to change Wheelhouse.
+
+- **Language:** Wheelhouse is a native macOS app, written in Rust.
+- **User interface:** [GPUI](https://gpui.rs) draws the window on the GPU.
+- **Cluster:** The app sends all requests to the API server directly. Only the review and the changes of a Helm release run the program `helm`.
 
 ## Build from source
 
-You need [rustup](https://rustup.rs) and the Xcode Command Line Tools.
-`rust-toolchain.toml` selects the Rust version.
+You need [rustup](https://rustup.rs) and the Xcode Command Line Tools. `rust-toolchain.toml` selects the Rust version.
 
 | Task | Command |
 | --- | --- |
@@ -16,71 +19,109 @@ You need [rustup](https://rustup.rs) and the Xcode Command Line Tools.
 | Format the code | `cargo fmt --all` |
 | Render the images of the documentation | `cargo run -p wheelhouse --example screenshots -- docs/images` |
 
-A build on your own Mac needs no approval.
-If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
+- **Approval:** A build on your own Mac needs no approval.
+- **Missing tools:** If the build fails with `xcrun: error: invalid active developer path`, run `xcode-select --install`.
+- **Kubeconfig files:** Your build reads your kubeconfig files, but connects only to a context that you select.
+- **More tasks:** The document [Development](docs/development.md) describes a disposable cluster, the tests that need the cluster, and the images.
 
-The app reads your kubeconfig files, but it connects only to a context that you select.
-Never use a cluster of other people to test a change. [Development](docs/development.md) describes a disposable cluster, the tests that need it, and the images.
+> [!WARNING]
+> Never use a cluster of other people to test a change.
 
 ## Source code
 
+The workspace has five crates:
+
+| Crate | Content | Rule |
+| --- | --- | --- |
+| `crates/wheelhouse_core` | The communication with a cluster: connections, sign-in, watches, logs, shells, ports, changes, and Helm | No `unsafe` code, and no dependency on GPUI |
+| `crates/wheelhouse_insight` | The explanation of problems, the relations, the comparison, and the `kubectl` and `helm` commands | No `unsafe` code, and no use of the network |
+| `crates/wheelhouse_terminal` | The view of a terminal for the shells | No connection to the program in the shell |
+| `crates/wheelhouse_macos` | The calls to macOS: the settings, the single instance, the position of the window, and the question before the app quits | All `unsafe` code of the workspace |
+| `crates/wheelhouse` | The app: window, pages, dialogs, and settings | Changes of a cluster only through the review |
+
+Each change of a cluster passes the same steps:
+
+```mermaid
+flowchart TD
+    command["The user selects a command"]
+    proposal["model/proposal.rs describes the change"]
+    preview["Cluster::preview asks the cluster to check the change"]
+    review["ui/dialogs/review.rs shows the differences and the command"]
+    confirm{"Does the user confirm?"}
+    perform["Cluster::perform compares the objects with the preview"]
+    same{"Are the objects unchanged?"}
+    connection["Connection checks the protection and sends the request"]
+    nothing["The cluster stays as it is"]
+    command --> proposal --> preview --> review --> confirm
+    confirm -- Yes --> perform --> same
+    confirm -- No --> nothing
+    same -- Yes --> connection
+    same -- No --> preview
+```
+
+### Files
+
 | Path | Content |
 | --- | --- |
-| `crates/wheelhouse_core` | The communication with a cluster: connections, sign-in, watches, logs, shells, ports, changes, and Helm. It contains no `unsafe` code and does not depend on GPUI. |
-| `crates/wheelhouse_insight` | The explanation of problems, the relations, the comparison, and the `kubectl` and `helm` commands. It contains no `unsafe` code and does not use the network. |
-| `crates/wheelhouse_terminal` | The view of a terminal for the shells. It has no connection to the program. |
-| `crates/wheelhouse_macos` | The calls to macOS: the settings, the single instance, the position of the window, and the question before the app quits. All `unsafe` code of the app is in this crate. |
-| `crates/wheelhouse` | The app: window, pages, dialogs, and settings |
+| `crates/wheelhouse_core/src/protection.rs` | Refuses each request that changes a protected cluster |
+| `crates/wheelhouse_core/src/connection.rs` | Sends all requests, renews the credentials, and contains the time limits |
+| `crates/wheelhouse_core/src/credentials.rs` | Runs the authentication program of the kubeconfig |
+| `crates/wheelhouse_core/src/oidc.rs` | Renews the tokens of the provider `oidc` in memory, and shares the tokens between all connections |
+| `crates/wheelhouse_core/src/oidc/provider.rs` | Sends the requests to the identity provider |
+| `crates/wheelhouse_core/src/shell_environment.rs` | Reads `PATH` and `KUBECONFIG` from the login shell |
+| `crates/wheelhouse_core/src/watch.rs` | Lists the objects of a type, and follows their changes |
+| `crates/wheelhouse_core/src/changes.rs` | Previews and performs the changes |
+| `crates/wheelhouse_core/src/check.rs` | Asks the cluster whether it accepts a deletion or an eviction |
+| `crates/wheelhouse_core/src/definition.rs` | Removes the fields that the cluster added, for the new creation of an object |
+| `crates/wheelhouse_core/src/owners.rs` | Examines the owners of an object before its new creation |
+| `crates/wheelhouse_core/src/drain.rs` | Removes the pods from a node |
+| `crates/wheelhouse_core/src/helm.rs` | Reads the releases, and runs `helm` for the changes of a release |
+| `crates/wheelhouse_core/src/helm/upgrade.rs` | Previews and performs an upgrade |
+| `crates/wheelhouse_core/src/helm/folder.rs` | Identifies the files of a chart |
+| `crates/wheelhouse_core/src/error.rs` | The errors with their explanations |
+| `crates/wheelhouse_insight/src/diagnose` | Converts the objects and the events to findings with causes and steps |
+| `crates/wheelhouse_insight/src/log_clue.rs` | The known errors in logs and their meaning |
+| `crates/wheelhouse_insight/src/compare.rs` | Compares two objects, and lists the fields that the comparison ignores |
+| `crates/wheelhouse_insight/src/command.rs` | Creates the `kubectl` or `helm` command of an operation, with the quotation marks of a shell |
+| `crates/wheelhouse/src/engine.rs` | Separates the app from the network. The tests replace the cluster at the interface. |
+| `crates/wheelhouse/src/model/proposal.rs` | The texts, the work, and the undo of each change |
+| `crates/wheelhouse/src/model/secret.rs` | Hides the values of Secrets |
+| `crates/wheelhouse/src/model/usage.rs` | The history of CPU and memory, with its limits |
+| `crates/wheelhouse/src/settings.rs` | Reads and writes the settings, and lists the production names |
+| `crates/wheelhouse/src/actions.rs` | The menus and the keyboard shortcuts |
+| `crates/wheelhouse/src/quit.rs` | Asks before the app quits, and waits for the end of `helm` |
+| `crates/wheelhouse/src/ui` | Draws the window |
+| `crates/wheelhouse/src/testing` | The invented cluster for the tests and the images |
 | `script/bundle` | Creates and signs the app bundle |
-| `script/test-cluster` | Starts and stops a disposable cluster, and runs the tests that need it |
+| `script/test-cluster` | Starts and stops a disposable cluster, and runs the tests that need the cluster |
 | `script/third-party-licenses` | Collects the licenses of the dependencies for the app bundle |
 | `.github/workflows/ci.yml` | Checks each pull request and each commit on `develop` |
-| `.github/workflows/build.yml` | Tests a commit and builds the app bundle for the next two workflows |
+| `.github/workflows/build.yml` | Tests a commit, and builds the app bundle for `nightly.yml` and `release.yml` |
 | `.github/workflows/nightly.yml` | Replaces the nightly build |
 | `.github/workflows/release.yml` | Publishes a release |
 
-These modules contain the most important decisions:
-
-| Module | Content |
-| --- | --- |
-| `wheelhouse_core/src/protection.rs` | Refuses each request that changes a protected cluster |
-| `wheelhouse_core/src/connection.rs` | Sends all requests, renews the credentials, and contains the time limits |
-| `wheelhouse_core/src/credentials.rs` | Runs the authentication program of the kubeconfig |
-| `wheelhouse_core/src/oidc.rs` | Renews the tokens of the provider `oidc` in memory, and shares them between all connections. `oidc/provider.rs` sends the requests to the identity provider. |
-| `wheelhouse_core/src/shell_environment.rs` | Reads `PATH` and `KUBECONFIG` from the login shell |
-| `wheelhouse_core/src/watch.rs` | Lists the objects of a type, and follows their changes |
-| `wheelhouse_core/src/changes.rs` | Previews and performs the changes |
-| `wheelhouse_core/src/check.rs` | Asks the cluster whether it accepts a deletion or an eviction |
-| `wheelhouse_core/src/definition.rs` | Removes the fields that the cluster added, for the new creation of an object |
-| `wheelhouse_core/src/helm.rs` | Reads the releases, and runs `helm` for their changes. `helm/upgrade.rs` previews and performs an upgrade. `helm/folder.rs` identifies the files of a chart. |
-| `wheelhouse_core/src/drain.rs` | Removes the pods from a node |
-| `wheelhouse_core/src/error.rs` | Contains the errors with their explanations |
-| `wheelhouse_insight/src/diagnose` | Converts the objects and the events to findings with causes and steps |
-| `wheelhouse_insight/src/log_clue.rs` | Lists the known errors in logs and their meaning |
-| `wheelhouse_insight/src/compare.rs` | Compares two objects, and lists the fields that the comparison ignores |
-| `wheelhouse_insight/src/command.rs` | Creates the `kubectl` or `helm` command of an operation, with the quotation marks of a shell |
-| `wheelhouse/src/engine.rs` | Separates the app from the network, so the tests can replace the cluster |
-| `wheelhouse/src/model/proposal.rs` | Contains the texts, the work, and the undo of each change |
-| `wheelhouse/src/model/secret.rs` | Hides the values of Secrets |
-| `wheelhouse/src/model/usage.rs` | Keeps the history of CPU and memory, with its limits |
-| `wheelhouse/src/settings.rs` | Reads and writes the settings, and lists the production names |
-| `wheelhouse/src/actions.rs` | Contains the menus and the keyboard shortcuts |
-| `wheelhouse/src/ui` | Draws the window |
-| `wheelhouse/src/testing` | Contains the invented cluster for the tests and the images |
-
 ### Rules for a change
 
-- **All requests through one connection:** Send each request with `Connection`. It contains the check of the protection, so no request can miss it.
-- **A review before each change:** Open the dialog in `ui/dialogs/review.rs` for each change of a cluster. Never change a cluster directly from a click. `Cluster::perform` accepts only the result of `Cluster::preview`, because it compares the objects. After a failure, show a new preview before another attempt.
+The first rules protect the clusters:
+
+- **All requests through one connection:** Send each request with `Connection`. The check of the protection is part of `Connection`, so no request can miss the check.
+- **A review before each change:** Open the dialog in `ui/dialogs/review.rs` for each change of a cluster. Never change a cluster directly from a click.
+- **A preview for each attempt:** `Cluster::perform` accepts only the result of `Cluster::preview`, because `Cluster::perform` compares the objects. After a failure, show another preview before the next attempt.
+- **No connection without the user:** The app must not connect to a cluster at the start.
+- **No cluster of the developer in a test:** Tests use invented objects or the disposable cluster. A test never reads `~/.kube/config`.
+
+The next rules protect the data of the user:
+
 - **No credentials in errors and logs:** An error can appear on the screen or in a report. Never add a response, an argument of an authentication program, or a part of a kubeconfig file.
 - **No values of Secrets on the screen:** Convert objects to text with the functions in `model/secret.rs`. Only a deliberate action of the user shows a value.
-- **No write access to kubeconfig files:** Wheelhouse only reads them.
-- **No connection without the user:** The app must not connect to a cluster at the start.
-- **No cluster of the developer in a test:** Tests use invented objects or the disposable cluster. They never read `~/.kube/config`.
-- **No blocking call on the main thread:** The functions of `wheelhouse_core` with a `Control` parameter wait for the cluster. Call them on a background thread.
+- **No write access to kubeconfig files:** Wheelhouse only reads the files.
+- **Invented names in tests and images:** Never add names, addresses, or objects of a real cluster to the repository.
+
+The last rules apply to the texts and the code:
+
 - **A cause and a next step in each finding and error:** Use plain words. If a cause is a guess, start with `The most likely cause is`.
 - **No false alarm without permission:** Before a finding says that an object is missing, the app must be able to read all objects of the type.
-- **Invented names in tests and images:** Never add names, addresses, or objects of a real cluster to the repository.
+- **No blocking call on the main thread:** The functions of `wheelhouse_core` with a `Control` parameter wait for the cluster. Call the functions on a background thread.
 - **A reason for each `unsafe` block:** Describe in a `SAFETY` comment why the call is correct.
 
 ## Sign the app with your own certificate
