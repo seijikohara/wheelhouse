@@ -1,6 +1,6 @@
 //! Tests of the dialog with the settings.
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{WindowExt as _, input::AnyInputState};
 
 use super::*;
 use crate::settings::{CONTEXT_COLORS, LOG_LINES};
@@ -28,6 +28,21 @@ impl TestApp<'_> {
             .update_window(self.window, |_, window, cx| {
                 window.render_frame(cx);
                 window.find_by_label(name).checked() == Some(true)
+            })
+            .unwrap()
+    }
+
+    /// Returns the height of a line in the editor with the keyboard focus.
+    fn line_height(&mut self) -> f32 {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+                let Some(AnyInputState::Editor(state)) = window.focused_input(cx) else {
+                    panic!("no editor has the keyboard focus");
+                };
+                let caret = state.read(cx).prepaint_caret_geometry().unwrap();
+                caret.line_height().as_f32()
             })
             .unwrap()
     }
@@ -157,4 +172,15 @@ fn the_keys_work_after_the_removal_of_a_file(cx: &mut TestAppContext) {
     app.press("escape");
     app.wait(Duration::from_secs(1));
     assert!(!app.has_dialog());
+}
+
+#[gpui_kit::test]
+fn the_text_size_applies_to_the_yaml(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.edit_yaml();
+    let usual = app.line_height();
+    app.act(|_, cx| Settings::update(cx, |values| values.text_size = 22));
+    let large = app.line_height();
+    assert!(large > usual * 1.3, "{usual} {large}");
 }

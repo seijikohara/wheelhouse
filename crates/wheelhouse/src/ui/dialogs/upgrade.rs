@@ -9,7 +9,7 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         dialog::{DialogFooter, DialogId},
         h_flex,
-        input::{Editor, EditorState, Input, InputState},
+        input::{EditorState, Input, InputState},
         v_flex,
     },
     div, px,
@@ -27,9 +27,8 @@ use crate::{
         proposal::{Proposal, Proposals},
     },
     settings::Settings,
-    theme::CAPTION,
     ui::{
-        elements::{alert, caption, paragraph, plain},
+        elements::{alert, caption, code_editor, paragraph, plain},
         held_keys,
     },
 };
@@ -359,12 +358,9 @@ impl Render for UpgradeDialog {
             .border_1()
             .border_color(cx.theme().border)
             .overflow_hidden()
-            .text_size(CAPTION)
             .child(
-                Editor::new(&self.values)
+                code_editor(&self.values)
                     .readonly(is_checking)
-                    .appearance(false)
-                    .h_full()
                     .aria_label("Your values"),
             );
         let field = |name: &'static str, cx: &App| v_flex().gap_1p5().child(caption(name, cx));
