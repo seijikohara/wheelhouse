@@ -58,7 +58,8 @@ pub fn comparable_yaml(object: &Object, earlier: Option<&Object>) -> String {
     yaml(json)
 }
 
-/// Returns an edited object with the values that the user did not see.
+/// Returns an edited object with the values that the user did not see. A value whose key the
+/// original does not have in the same part stays hidden, and [`has_hidden_values`] finds it.
 pub fn restore_values(edited: &Object, original: &Object) -> Object {
     if original.kind() != "Secret" {
         return edited.clone();
@@ -67,8 +68,9 @@ pub fn restore_values(edited: &Object, original: &Object) -> Object {
     for part in PARTS {
         let values = json.get_mut(part).and_then(Value::as_object_mut);
         for (key, value) in values.into_iter().flatten() {
-            if value == HIDDEN {
-                *value = original.json()[part][key].clone();
+            let known = original.json()[part].get(key);
+            if let Some(known) = known.filter(|_| value == HIDDEN) {
+                *value = known.clone();
             }
         }
     }
@@ -143,5 +145,18 @@ mod tests {
             restored.json().pointer(LAST_APPLIED),
             secret.json().pointer(LAST_APPLIED)
         );
+    }
+
+    #[test]
+    fn a_value_without_an_original_stays_hidden() {
+        let secret = object("Secret", VALUE);
+        let text = readable_yaml(&secret);
+        // A value of `data` is in base64, and one of `stringData` is not.
+        for (known, unknown) in [("token:", "password:"), ("\ndata:", "\nstringData:")] {
+            let edited = Object::parse_manifest(&text.replace(known, unknown)).unwrap();
+            let restored = restore_values(&edited[0], &secret);
+            assert!(has_hidden_values(&restored), "{unknown}");
+            assert!(!restored.json().to_string().contains("null"), "{unknown}");
+        }
     }
 }

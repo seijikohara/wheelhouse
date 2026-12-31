@@ -1642,6 +1642,48 @@ fn a_hidden_value_does_not_reach_the_cluster(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_renamed_key_of_a_secret_needs_its_value(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let secret = app.object("Secret", "api-credentials");
+    let before = app.json("Secret", "api-credentials");
+    let namespace = secret.namespace().unwrap().to_owned();
+    let renamed = |part: &str| {
+        format!(
+            "{{apiVersion: v1, kind: Secret, metadata: {{name: api-credentials, namespace: \
+             {namespace}}}, {part}: {{renamed: (hidden)}}}}"
+        )
+    };
+    app.show(Destination::Kind(resource("Secret")));
+    app.show_tab(secret.clone(), DetailTab::Yaml);
+    app.click("edit-yaml");
+    for part in ["data", "stringData"] {
+        app.press("cmd-a");
+        app.input(&renamed(part));
+        app.click("review-yaml");
+        assert!(!app.has("perform"));
+        let problem = app.shown_in("yaml-problem");
+        assert!(problem.contains("a hidden value"), "{problem}");
+    }
+    assert_eq!(app.json("Secret", "api-credentials"), before);
+    app.click("cancel-edit");
+    app.click("leave");
+
+    app.run(ObjectCommand::Delete, secret);
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    app.click("create-again");
+    for part in ["data", "stringData"] {
+        app.press("cmd-a");
+        app.input(&renamed(part));
+        app.click("review-manifest");
+        assert!(!app.has("perform"));
+        let problem = app.shown_in("manifest-problem");
+        assert!(problem.contains("a hidden value"), "{problem}");
+    }
+}
+
+#[gpui_kit::test]
 fn another_attempt_deletes_only_the_remaining_objects(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("staging");

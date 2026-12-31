@@ -418,7 +418,7 @@ After a deletion, a message with the button **Create again…** appears for 20 s
 - **Removed fields:** The text does not contain the fields that the cluster added, such as `uid`, `resourceVersion`, `status`, and the address of a Service.
 - **Lost content:** The new object starts without the data and the state of the deleted one. A new namespace is empty, and a new PersistentVolumeClaim has no files.
 - **Owned objects:** The text contains only the objects that you selected. A Deployment creates its pods again.
-- **Secrets:** The text **(hidden)** stands for each value. Wheelhouse keeps the values in memory until you close the dialog, and fills them in when you review the changes. Keep the name, the namespace, and the keys.
+- **Secrets:** The text **(hidden)** stands for each value. Wheelhouse keeps the values in memory until you close the dialog, and fills them in when you review the changes. Keep the name, the namespace, and the keys. For a renamed key, enter the value again.
 - **Unfinished deletion:** The cluster can need some time to delete an object. Until then, the review reports that the cluster still deletes it.
 
 ### Edit YAML
@@ -431,7 +431,8 @@ After a deletion, a message with the button **Create again…** appears for 20 s
 Wheelhouse changes only the fields that you edited.
 To edit the text again, click **Cancel** in the review.
 If you leave the object, Wheelhouse asks before it discards your changes.
-In a Secret, the text **(hidden)** stands for each value. Keep it to keep the value. Write new values in Base64.
+In a Secret, the text **(hidden)** stands for each value. Keep the text to keep the value. Write new values in Base64.
+If you rename a key, enter its value again. Wheelhouse fills in a hidden value only for its original key.
 
 ### Apply YAML
 
