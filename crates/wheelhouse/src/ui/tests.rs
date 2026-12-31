@@ -1149,6 +1149,10 @@ fn an_upgrade_shows_its_differences_first(cx: &mut TestAppContext) {
     app.click("perform");
     app.wait(Duration::from_secs(1));
     assert_eq!(app.calls(), ["helm upgrade search 2.2.0"]);
+    let upgrade = app.engine.staging.upgrades().remove(0);
+    assert_eq!(upgrade.location.to_string(), "https://charts.example.com");
+    assert_eq!(upgrade.version.as_deref(), Some("2.2.0"));
+    assert_eq!(upgrade.values, "replicaCount: 9\n");
     assert!(!app.has("review-upgrade"));
 
     // The next upgrade starts with the same location.
@@ -1168,6 +1172,29 @@ fn an_upgrade_shows_its_differences_first(cx: &mut TestAppContext) {
         .cx
         .update(|cx| Settings::get(cx).contexts[&id].charts.clone());
     assert_eq!(charts["shop/search"], "https://charts.example.com");
+}
+
+#[gpui_kit::test]
+fn a_stop_ends_the_review_and_the_upgrade(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_upgrade("https://charts.example.com");
+    app.click_during_work("review-upgrade");
+    app.click_during_work("cancel-upgrade");
+    app.wait(Duration::from_secs(1));
+    // The fields stay for another attempt.
+    assert!(!app.has("perform"));
+    assert!(!app.has("upgrade-problem"));
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click_during_work("perform");
+    app.click_during_work("cancel-change");
+    app.wait(Duration::from_secs(1));
+    assert!(app.calls().is_empty());
+    // The dialog stays, so the user can try again.
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls().len(), 1);
+    assert!(!app.has("review-upgrade"));
 }
 
 #[gpui_kit::test]

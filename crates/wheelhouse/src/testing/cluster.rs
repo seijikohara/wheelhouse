@@ -39,6 +39,7 @@ struct State {
     calls: Vec<String>,
     /// The changes whose effect the user saw.
     previews: Vec<String>,
+    upgrades: Vec<ReleaseUpgrade>,
     forbidden: Vec<&'static str>,
     /// The types that the user cannot change in a namespace.
     forbidden_in: Vec<(&'static str, &'static str)>,
@@ -90,6 +91,11 @@ impl InventedCluster {
     /// Returns the calls that changed something or started a program.
     pub fn calls(&self) -> Vec<String> {
         lock(&self.state).calls.clone()
+    }
+
+    /// Returns the upgrades that Helm performed.
+    pub fn upgrades(&self) -> Vec<ReleaseUpgrade> {
+        lock(&self.state).upgrades.clone()
     }
 
     /// Returns the changes whose effect the app asked for.
@@ -952,6 +958,7 @@ impl Api for InventedCluster {
         let after = &reviewed.after.release;
         let call = format!("helm upgrade {} {}", after.name, after.chart_version);
         self.call(call.clone());
+        lock(&self.state).upgrades.push(reviewed.upgrade.clone());
         let failure = lock(&self.state).failures.remove(&call);
         failure.map_or(Ok(()), Err)
     }

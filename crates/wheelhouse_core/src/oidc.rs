@@ -337,7 +337,9 @@ mod tests {
 
     use super::*;
     use crate::{
-        Cluster, Control, Namespaces, helm,
+        Cluster, Control, Namespaces,
+        engine::Engine,
+        helm,
         request::Call,
         testing::{FakeServer, Request, environment, eventually, log_messages, write_context},
     };
@@ -525,6 +527,38 @@ mod tests {
         let cluster = server.connect_as(&user);
         assert_eq!(read(&cluster, &server), Ok(token("2", FOREVER)));
         assert_eq!(provider.requests(), 2);
+    }
+
+    #[test]
+    fn parallel_requests_share_one_renewal() {
+        let Some(folder) = certificates("parallel_requests_share_one_renewal") else {
+            return;
+        };
+        let provider = start_provider(&folder, FOREVER);
+        let servers = [start_server(), start_server()];
+        let user = user(&provider, "refresh-1");
+        let engines = servers.each_ref().map(|server| {
+            let folder = server.folder.path();
+            let context = write_context(folder, &server.address, &user);
+            Engine::start(&context, &environment(folder), false).unwrap()
+        });
+        // The renewal still runs when the last request starts.
+        *provider.delay.lock().unwrap() = Duration::from_millis(500);
+        thread::scope(|scope| {
+            for index in 0..8 {
+                let engine = &engines[index % 2];
+                scope.spawn(move || {
+                    let call = Call::get("/api/v1/pods");
+                    let work = engine.connection.value(&call);
+                    engine.run(&Control::default(), work).unwrap();
+                });
+            }
+        });
+        assert_eq!(provider.requests(), 1);
+        for request in servers.iter().flat_map(FakeServer::requests) {
+            let expected = format!("Bearer {}", token("1", FOREVER));
+            assert_eq!(request.headers["authorization"], expected);
+        }
     }
 
     #[test]
