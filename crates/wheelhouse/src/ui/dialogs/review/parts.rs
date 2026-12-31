@@ -6,6 +6,7 @@ use gpui_kit::{
     TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
+        alert::AlertVariant,
         button::Button,
         checkbox::Checkbox,
         h_flex,
@@ -28,7 +29,9 @@ use crate::{
     theme::BODY,
     ui::{
         differences::Differences,
-        elements::{banner, caption, commands, paragraph, plain, prose, reading, scroll_area},
+        elements::{
+            alert, banner, caption, commands, paragraph, plain, reading, scroll_area, titled_alert,
+        },
         held_keys,
     },
 };
@@ -413,34 +416,16 @@ impl ReviewDialog {
             let errors = errors.map(|(_, error)| self.render_error(error, cx));
             return v_flex().gap_2().children(errors).into_any_element();
         };
-        let rows: Vec<String> = failure
+        let mut rows: Vec<String> = failure
             .errors
             .iter()
             .take(NAMES)
             .map(|(name, error)| format!("{name}: {}", explain(error)))
             .collect();
-        let label = [progress.clone()].into_iter().chain(rows.clone());
-        let label = label.collect::<Vec<_>>().join(". ");
         let more = failure.errors.len().saturating_sub(NAMES);
-        banner(
-            IconName::OctagonAlert,
-            cx.theme().red,
-            v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .id("review-failure")
-                        .test_support()
-                        .role(Role::Status)
-                        .aria_label(label)
-                        .font_medium()
-                        .child(progress),
-                )
-                .children(rows)
-                .when(more > 0, |this| this.child(format!("and {more} more"))),
-            cx,
-        )
-        .into_any_element()
+        rows.extend((more > 0).then(|| format!("and {more} more")));
+        let (icon, variant) = (IconName::OctagonAlert, AlertVariant::Error);
+        titled_alert("review-failure", icon, variant, progress, &rows).into_any_element()
     }
 
     /// Shows the state of the node after a drain that stopped, and the way back.
@@ -506,27 +491,17 @@ impl ReviewDialog {
         };
         let rows = fields.iter().take(NAMES).map(|conflict| {
             let manager = conflict.manager.as_deref().unwrap_or("another program");
-            prose(&format!("`{}` belongs to {manager}", conflict.field), cx)
+            format!("{} belongs to {manager}", conflict.field)
         });
         let more = fields.len().saturating_sub(NAMES);
-        let text = explain(error);
-        banner(
-            IconName::OctagonAlert,
-            cx.theme().red,
-            v_flex()
-                .id("review-error")
-                .test_support()
-                .role(Role::Status)
-                .aria_label(text.clone())
-                .gap_1()
-                .child(text)
-                .children(rows)
-                .when(more > 0, |this| {
-                    this.child(format!("and {more} more fields"))
-                }),
-            cx,
-        )
-        .into_any_element()
+        let more = (more > 0).then(|| format!("and {more} more fields"));
+        let lines: Vec<String> = [explain(error)]
+            .into_iter()
+            .chain(rows)
+            .chain(more)
+            .collect();
+        let (icon, variant) = (IconName::OctagonAlert, AlertVariant::Error);
+        alert("review-error", icon, variant, lines.join("\n")).into_any_element()
     }
 }
 
@@ -581,7 +556,7 @@ impl Render for ReviewDialog {
         });
         let obstacle = self
             .obstacle(cx)
-            .map(|text| banner(IconName::Lock, cx.theme().yellow, text, cx));
+            .map(|text| alert("obstacle", IconName::Lock, AlertVariant::Warning, text));
         let name = proposal
             .and_then(|proposal| proposal.name.clone())
             .map(|name| {
@@ -609,9 +584,9 @@ impl Render for ReviewDialog {
             .children(obstacle)
             .children(failure)
             .children(rejection)
-            .children(self.render_checks(cx))
-            .children(self.render_notices(cx))
-            .children(self.render_sign_in_end(cx))
+            .children(self.render_checks())
+            .children(self.render_notices())
+            .children(self.render_sign_in_end())
             .children(self.diff.as_ref().map(|diff| diff.render(cx)))
             .children(checking)
             .children(lines)

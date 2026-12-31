@@ -20,7 +20,7 @@ use crate::{
         graph::{Graph, LAYER_LIMIT, Node, Row, graph},
     },
     theme::{BODY, CAPTION, lamp},
-    ui::elements::{Placeholder, caption, state_shape},
+    ui::elements::{caption, explained, state_shape},
 };
 
 const NODE: (f32, f32) = (134., 48.);
@@ -59,10 +59,7 @@ pub fn render(center: &ObjectRef, model: &Entity<ClusterModel>, cx: &App) -> Any
                 "Wheelhouse cannot read all objects at the moment, so a relation can be missing.",
             )
         };
-        return Placeholder::new(IconName::Waypoints, title)
-            .explanation(explanation)
-            .render(cx)
-            .into_any_element();
+        return explained(IconName::Waypoints, title, explanation).into_any_element();
     }
     let graph = graph(center, &relations);
     let height = position(graph.rows.len(), 0).y - px(ROW_GAP);

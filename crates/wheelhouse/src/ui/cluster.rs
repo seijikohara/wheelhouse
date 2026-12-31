@@ -2,11 +2,11 @@
 
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
-    Window,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    Subscription, WeakEntity, Window,
     component::{
         ActiveTheme as _, Sizable as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         h_flex,
         resizable::{h_resizable, resizable_panel, v_resizable},
@@ -21,7 +21,9 @@ use super::{
     details::{DetailsEvent, DetailsPanel},
     dialogs::{self, leave},
     dock::{Dock, Hidden},
-    elements::{NO_VERIFICATION, Placeholder, banner, commands, plain, reading, size_beside},
+    elements::{
+        NO_VERIFICATION, alert, commands, empty_actions, explained, plain, reading, size_beside,
+    },
     log_view::LogView,
     pages::{
         attention::AttentionPage,
@@ -47,7 +49,6 @@ use crate::{
 const PAGE_WIDTH: f32 = 360.;
 const DETAILS_WIDTH: f32 = 460.;
 const PAGE_HEIGHT: f32 = 200.;
-const WARNING_WIDTH: f32 = 460.;
 const DOCK_HEIGHT: f32 = 320.;
 /// The limits of the height of the area at the bottom.
 const DOCK_HEIGHTS: (f32, f32) = (140., 640.);
@@ -665,18 +666,23 @@ impl ClusterView {
         };
         match model.connection() {
             Connection::Off => {
-                let page = Placeholder::new(IconName::Unplug, format!("{name} is not connected"))
-                    .explanation(format!(
-                        "Wheelhouse connects only when you ask for it. The address is {}.",
-                        model.context().server
+                let explanation = format!(
+                    "Wheelhouse connects only when you ask for it. The address is {}.",
+                    model.context().server
+                );
+                let warning = model.context().skips_verification;
+                let warning = warning.then(|| no_verification(&name));
+                let title = format!("{name} is not connected");
+                explained(IconName::Unplug, title, explanation)
+                    .content(empty_actions(
+                        v_flex()
+                            .w_full()
+                            .items_center()
+                            .gap_4()
+                            .children(warning)
+                            .child(connect("Connect")),
                     ))
-                    .action(connect("Connect"));
-                let page = if model.context().skips_verification {
-                    page.detail(no_verification(&name, cx))
-                } else {
-                    page
-                };
-                page.render(cx).into_any_element()
+                    .into_any_element()
             }
             Connection::Connecting(_) => v_flex()
                 .size_full()
@@ -709,33 +715,31 @@ impl ClusterView {
                         });
                     }));
                 let title = format!("{name} leads to another server");
-                Placeholder::new(IconName::TriangleAlert, title)
-                    .explanation(plain(error))
-                    .action(select)
-                    .render(cx)
+                explained(IconName::TriangleAlert, title, plain(error))
+                    .content(empty_actions(select))
                     .into_any_element()
             }
             Connection::Failed(error) => {
                 let advice = sign_in_again(error, model.context());
-                let retry = connect("Try again");
-                let placeholder =
-                    Placeholder::new(IconName::TriangleAlert, format!("Cannot connect to {name}"))
-                        .explanation(plain(error));
-                let placeholder = match advice {
-                    Some(command) => placeholder.detail(
+                let advice = advice.map(|command| {
+                    v_flex()
+                        .w_full()
+                        .gap_2()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Sign in again in a terminal, and then try again:")
+                        .child(commands("copy-sign-in", &[command.to_owned()], cx).text_left())
+                });
+                let title = format!("Cannot connect to {name}");
+                explained(IconName::TriangleAlert, title, plain(error))
+                    .content(empty_actions(
                         v_flex()
-                            .w_96()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_center()
-                                    .child("Sign in again in a terminal, and then try again:"),
-                            )
-                            .child(commands("copy-sign-in", &[command.to_owned()], cx)),
-                    ),
-                    None => placeholder,
-                };
-                placeholder.action(retry).render(cx).into_any_element()
+                            .w_full()
+                            .items_center()
+                            .gap_4()
+                            .children(advice)
+                            .child(connect("Try again")),
+                    ))
+                    .into_any_element()
             }
             Connection::On(_) => div().into_any_element(),
         }
@@ -743,18 +747,13 @@ impl ClusterView {
 }
 
 /// Explains the risk of a connection that accepts every certificate.
-fn no_verification(name: &str, cx: &App) -> impl IntoElement {
+fn no_verification(name: &str) -> impl IntoElement {
     let text = format!(
         "{name} {NO_VERIFICATION}. The kubeconfig contains insecure-skip-tls-verify. \
          Another computer can pretend to be the cluster, and read your credentials."
     );
-    div()
-        .id("no-verification")
-        .test_support()
-        .role(Role::Note)
-        .aria_label(text.clone())
-        .max_w(px(WARNING_WIDTH))
-        .child(banner(IconName::ShieldAlert, theme::lamp(cx), text, cx))
+    let id = "no-verification";
+    alert(id, IconName::ShieldAlert, AlertVariant::Warning, text).text_left()
 }
 
 /// Returns the command that renews the credentials of the program in the kubeconfig.

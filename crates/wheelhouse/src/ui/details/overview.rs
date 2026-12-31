@@ -9,6 +9,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
+        collapsible::Collapsible,
         h_flex, v_flex,
     },
     div,
@@ -31,15 +32,14 @@ use crate::{
     },
     theme::{BODY, CAPTION, severity_color},
     ui::elements::{
-        banner, caption, code, copy, disclosure, heading, icon_button, load_bar, prose, state_shape,
+        Fact, banner, caption, code, copy, disclosure, fact, facts, heading, icon_button, load_bar,
+        prose, state_shape,
     },
 };
 
 /// `kubectl apply` keeps a copy of the object here. The copy of a secret contains its
 /// values.
 const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
-/// The width of the names of the facts.
-const NAME_WIDTH: f32 = 112.;
 /// The number of pods or jobs that the overview shows at first.
 const LINK_LIMIT: usize = 8;
 
@@ -48,29 +48,15 @@ pub(super) fn section(title: impl Into<SharedString>, content: impl IntoElement)
     v_flex().gap_2().child(heading(title)).child(content)
 }
 
-/// Shows a name with its value.
-pub(super) fn fact(name: &'static str, value: impl IntoElement, cx: &App) -> Div {
-    h_flex()
-        .items_start()
-        .gap_3()
-        .text_size(BODY)
-        .line_height(relative(1.45))
-        .child(
-            div()
-                .flex_none()
-                .w(px(NAME_WIDTH))
-                .text_color(cx.theme().muted_foreground)
-                .child(name),
-        )
-        .child(div().flex_1().min_w_0().child(value))
-}
-
 /// Returns a fact with a text, if the object has the value.
-fn text_fact(name: &'static str, value: &str, cx: &App) -> Option<AnyElement> {
-    (!value.is_empty()).then(|| fact(name, value.to_owned(), cx).into_any_element())
+fn text_fact(name: &'static str, value: &str) -> Option<Fact> {
+    (!value.is_empty()).then(|| fact(name, value.to_owned()))
 }
 
 /// Shows the name of an object. A click opens its details.
+///
+/// The component `Link` opens an address in the browser, and a link to an object changes
+/// the page of the window.
 pub fn object_link(
     id: impl Into<gpui_kit::ElementId>,
     object: Option<ObjectRef>,
@@ -134,9 +120,9 @@ impl DetailsPanel {
         let id = kind_id(object);
         let mut parts: Vec<AnyElement> = Vec::new();
         parts.extend(self.render_findings(cx));
-        let facts = self.render_facts(&id, object, cx);
-        if !facts.is_empty() {
-            parts.push(v_flex().gap_1p5().children(facts).into_any_element());
+        let known = self.facts(&id, object, cx);
+        if !known.is_empty() {
+            parts.push(facts(known).into_any_element());
         }
         match (id.group.as_str(), id.kind.as_str()) {
             ("networking.k8s.io", "Ingress") => {
@@ -209,15 +195,10 @@ impl DetailsPanel {
     }
 
     /// Returns the facts of each type in the order of their importance.
-    fn render_facts(
-        &self,
-        id: &KindId,
-        object: &Object,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn facts(&self, id: &KindId, object: &Object, cx: &mut Context<Self>) -> Vec<Fact> {
         let json = object.json();
         let namespace = object.namespace();
-        let mut facts: Vec<Option<AnyElement>> = Vec::new();
+        let mut facts: Vec<Option<Fact>> = Vec::new();
         let number = |pointer: &str| json.pointer(pointer).and_then(Value::as_i64);
         match id.kind.as_str() {
             "Pod" => {
@@ -225,34 +206,33 @@ impl DetailsPanel {
                 let link = self.reference("", "Node", None, node, cx);
                 if !node.is_empty() {
                     let link = object_link("node", link, node.to_owned(), &self.model, cx);
-                    facts.push(Some(fact("Node", link, cx).into_any_element()));
+                    facts.push(Some(fact("Node", link)));
                 }
-                facts.push(text_fact("Address", text(json, "/status/podIP"), cx));
-                facts.push(text_fact("Quality", text(json, "/status/qosClass"), cx));
+                facts.push(text_fact("Address", text(json, "/status/podIP")));
+                facts.push(text_fact("Quality", text(json, "/status/qosClass")));
                 facts.push(text_fact(
                     "Service account",
                     text(json, "/spec/serviceAccountName"),
-                    cx,
                 ));
             }
             "Deployment" | "StatefulSet" | "ReplicaSet" | "DaemonSet" => {
-                facts.push(Some(render_replicas(json, cx).into_any_element()));
+                facts.push(Some(replicas(json, cx)));
                 let strategy = match text(json, "/spec/strategy/type") {
                     "" => text(json, "/spec/updateStrategy/type"),
                     strategy => strategy,
                 };
-                facts.push(text_fact("Update", update_name(strategy), cx));
+                facts.push(text_fact("Update", update_name(strategy)));
             }
             "Service" => {
-                facts.push(text_fact("Type", text(json, "/spec/type"), cx));
-                facts.push(text_fact("Address", text(json, "/spec/clusterIP"), cx));
-                facts.push(text_fact("Outside", &outside_addresses(json), cx));
-                facts.push(text_fact("Ports", &service_ports(json), cx));
-                facts.push(text_fact("Selects", &selector(json, "/spec/selector"), cx));
+                facts.push(text_fact("Type", text(json, "/spec/type")));
+                facts.push(text_fact("Address", text(json, "/spec/clusterIP")));
+                facts.push(text_fact("Outside", &outside_addresses(json)));
+                facts.push(text_fact("Ports", &service_ports(json)));
+                facts.push(text_fact("Selects", &selector(json, "/spec/selector")));
             }
             "Ingress" => {
-                facts.push(text_fact("Class", text(json, "/spec/ingressClassName"), cx));
-                facts.push(text_fact("Outside", &outside_addresses(json), cx));
+                facts.push(text_fact("Class", text(json, "/spec/ingressClassName")));
+                facts.push(text_fact("Outside", &outside_addresses(json)));
             }
             "PersistentVolumeClaim" => {
                 let capacity = match text(json, "/status/capacity/storage") {
@@ -262,13 +242,13 @@ impl DetailsPanel {
                     ),
                     capacity => capacity.to_owned(),
                 };
-                facts.push(text_fact("Capacity", &capacity, cx));
-                facts.push(text_fact("Class", text(json, "/spec/storageClassName"), cx));
+                facts.push(text_fact("Capacity", &capacity));
+                facts.push(text_fact("Class", text(json, "/spec/storageClassName")));
                 let volume = text(json, "/spec/volumeName");
-                facts.push(text_fact("Volume", volume, cx));
+                facts.push(text_fact("Volume", volume));
                 let modes = items(json, "/spec/accessModes").iter();
                 let modes: Vec<&str> = modes.filter_map(Value::as_str).collect();
-                facts.push(text_fact("Access", &modes.join(", "), cx));
+                facts.push(text_fact("Access", &modes.join(", ")));
             }
             "CronJob" => {
                 let schedule = text(json, "/spec/schedule");
@@ -277,9 +257,7 @@ impl DetailsPanel {
                     Some(zone) => format!("{schedule} ({zone})"),
                     None => format!("{schedule} (UTC)"),
                 };
-                facts.push(Some(
-                    fact("Schedule", code(schedule_text, cx), cx).into_any_element(),
-                ));
+                facts.push(Some(fact("Schedule", code(schedule_text, cx))));
                 let is_off = json.pointer("/spec/suspend") == Some(&Value::Bool(true));
                 let next = if is_off {
                     "Never, because the CronJob is suspended".to_owned()
@@ -288,54 +266,40 @@ impl DetailsPanel {
                         .map(|time| format::date_time(time.timestamp()))
                         .unwrap_or_default()
                 };
-                facts.push(text_fact("Next start", &next, cx));
+                facts.push(text_fact("Next start", &next));
                 facts.push(time_fact(
                     "Last start",
                     text(json, "/status/lastScheduleTime"),
-                    cx,
                 ));
                 facts.push(time_fact(
                     "Last success",
                     text(json, "/status/lastSuccessfulTime"),
-                    cx,
                 ));
             }
             "Job" => {
                 let wanted = number("/spec/completions").unwrap_or(1);
                 let done = number("/status/succeeded").unwrap_or(0);
-                facts.push(text_fact("Complete", &format!("{done} of {wanted}"), cx));
+                facts.push(text_fact("Complete", &format!("{done} of {wanted}")));
                 let failed = number("/status/failed").unwrap_or(0);
                 if failed > 0 {
-                    facts.push(text_fact(
-                        "Failed",
-                        &format::count(failed as usize, "pod"),
-                        cx,
-                    ));
+                    facts.push(text_fact("Failed", &format::count(failed as usize, "pod")));
                 }
-                facts.push(time_fact("Started", text(json, "/status/startTime"), cx));
-                facts.push(time_fact(
-                    "Finished",
-                    text(json, "/status/completionTime"),
-                    cx,
-                ));
+                facts.push(time_fact("Started", text(json, "/status/startTime")));
+                facts.push(time_fact("Finished", text(json, "/status/completionTime")));
             }
             "HorizontalPodAutoscaler" => {
                 let (low, high) = (number("/spec/minReplicas"), number("/spec/maxReplicas"));
                 let range = format!("{} to {}", low.unwrap_or(1), high.unwrap_or(0));
-                facts.push(text_fact("Pods", &range, cx));
+                facts.push(text_fact("Pods", &range));
                 let current = number("/status/currentReplicas").unwrap_or(0);
-                facts.push(text_fact(
-                    "Now",
-                    &format::count(current as usize, "pod"),
-                    cx,
-                ));
+                facts.push(text_fact("Now", &format::count(current as usize, "pod")));
                 let (kind, name) = (
                     text(json, "/spec/scaleTargetRef/kind"),
                     text(json, "/spec/scaleTargetRef/name"),
                 );
                 let link = self.reference("apps", kind, namespace, name, cx);
                 let link = object_link("target", link, format!("{kind} {name}"), &self.model, cx);
-                facts.push(Some(fact("Changes", link, cx).into_any_element()));
+                facts.push(Some(fact("Changes", link)));
             }
             _ => {}
         }
@@ -347,12 +311,12 @@ impl DetailsPanel {
                 .map_or("", |(group, _)| group);
             let link = self.reference(group, &owner.kind, namespace, &owner.name, cx);
             let link = object_link(("owner", index), link, label, &self.model, cx);
-            facts.push(Some(fact("Belongs to", link, cx).into_any_element()));
+            facts.push(Some(fact("Belongs to", link)));
         }
         if let Some(time) = object.created_at() {
             let now = Timestamp::now();
             let text = format!("{} ({})", format::ago(time, now), format::date_time(time));
-            facts.push(text_fact("Created", &text, cx));
+            facts.push(text_fact("Created", &text));
         }
         facts.into_iter().flatten().collect()
     }
@@ -492,7 +456,7 @@ impl DetailsPanel {
                 .gap_1()
                 .child(text)
                 .child(load_bar(used, None, Some(capacity), cx).w_full());
-            Some(fact(name, content, cx).into_any_element())
+            Some(fact(name, content))
         };
         let json = node.json();
         let pod_capacity = usage.pod_capacity.unwrap_or(0);
@@ -500,7 +464,7 @@ impl DetailsPanel {
             .iter()
             .map(|taint| format!("{}:{}", text(taint, "/key"), text(taint, "/effect")));
         let taints: Vec<String> = taints.collect();
-        let facts = [
+        let known = [
             amount(
                 "CPU",
                 used.cpu_millis,
@@ -514,18 +478,14 @@ impl DetailsPanel {
                 format::bytes,
             ),
             // The app knows only the pods in the selected namespaces.
-            text_fact("Pods", &format!("At most {pod_capacity}"), cx),
-            text_fact(
-                "Kubernetes",
-                text(json, "/status/nodeInfo/kubeletVersion"),
-                cx,
-            ),
-            text_fact("System", text(json, "/status/nodeInfo/osImage"), cx),
-            text_fact("Processor", text(json, "/status/nodeInfo/architecture"), cx),
-            text_fact("Refuses pods", &taints.join(", "), cx),
+            text_fact("Pods", &format!("At most {pod_capacity}")),
+            text_fact("Kubernetes", text(json, "/status/nodeInfo/kubeletVersion")),
+            text_fact("System", text(json, "/status/nodeInfo/osImage")),
+            text_fact("Processor", text(json, "/status/nodeInfo/architecture")),
+            text_fact("Refuses pods", &taints.join(", ")),
         ];
-        let facts = v_flex().gap_1p5().children(facts.into_iter().flatten());
-        vec![section("Capacity", facts).into_any_element()]
+        let capacity = facts(known.into_iter().flatten());
+        vec![section("Capacity", capacity).into_any_element()]
     }
 
     /// Shows which address leads to which service.
@@ -644,6 +604,11 @@ impl DetailsPanel {
         }
         let is_open = self.is_open(title);
         let part = SharedString::from(title);
+        let count = format::digits(values.len());
+        let name = h_flex()
+            .gap_2()
+            .child(div().font_semibold().child(title))
+            .child(caption(count.clone(), cx));
         let rows = values
             .iter()
             .enumerate()
@@ -675,22 +640,21 @@ impl DetailsPanel {
                     )
             });
         Some(
-            v_flex()
+            Collapsible::new()
+                .open(is_open)
                 .gap_1()
                 .child(
-                    disclosure(title, is_open, cx)
-                        .child(div().font_semibold().child(title))
-                        .child(caption(format::digits(values.len()), cx))
+                    disclosure(title, is_open, format!("{title}, {count}"), name, cx)
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(&part, cx))),
                 )
-                .child(v_flex().pl_6().children(rows))
+                .content(v_flex().pl_6().children(rows))
                 .into_any_element(),
         )
     }
 }
 
-/// Shows the progress of a workload.
-fn render_replicas(json: &Value, cx: &App) -> Div {
+/// Returns the progress of a workload.
+fn replicas(json: &Value, cx: &App) -> Fact {
     let number = |pointer: &str| json.pointer(pointer).and_then(Value::as_u64);
     let wanted = number("/spec/replicas")
         .or_else(|| number("/status/desiredNumberScheduled"))
@@ -711,7 +675,7 @@ fn render_replicas(json: &Value, cx: &App) -> Div {
             cx,
         ));
     }
-    fact("Pods", content, cx)
+    fact("Pods", content)
 }
 
 /// Explains how a workload replaces its pods.
@@ -724,14 +688,14 @@ fn update_name(strategy: &str) -> &'static str {
     }
 }
 
-fn time_fact(name: &'static str, time: &str, cx: &App) -> Option<AnyElement> {
+fn time_fact(name: &'static str, time: &str) -> Option<Fact> {
     let time: Timestamp = time.parse().ok()?;
     let text = format!(
         "{} ({})",
         format::ago(time, Timestamp::now()),
         format::date_time(time)
     );
-    text_fact(name, &text, cx)
+    text_fact(name, &text)
 }
 
 /// Returns the addresses that a load balancer offers.

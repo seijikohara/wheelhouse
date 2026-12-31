@@ -20,6 +20,14 @@ pub const BODY: Rems = rems(0.8125);
 /// The text size of secondary information.
 pub const CAPTION: Rems = rems(0.71875);
 
+/// The size of one rem at the original text size.
+const BASE_SIZE: f32 = 16.;
+
+/// Returns a width that grows with the text. `pixels` applies to the original size.
+pub fn text_width(pixels: f32) -> Rems {
+    rems(pixels / BASE_SIZE)
+}
+
 /// The height of the title bar. Its controls need more space than a title.
 pub const TITLE_BAR_HEIGHT: Pixels = px(48.);
 
@@ -197,6 +205,7 @@ mod tests {
                     theme.red,
                     theme.green,
                     theme.yellow,
+                    theme.description_list_label_foreground,
                 ];
                 for surface in surfaces {
                     for text in texts {
@@ -206,6 +215,11 @@ mod tests {
                             "{appearance:?}: {text} on {surface} has {contrast:.2}"
                         );
                     }
+                }
+                // An alert shows its text on a light tint of the same color.
+                for text in [theme.warning, theme.danger] {
+                    let tint = composite(text.opacity(0.09), theme.background);
+                    assert!(contrast(text, tint) >= TEXT, "{appearance:?}: {text}");
                 }
                 assert!(contrast(theme.primary_foreground, theme.primary) >= TEXT);
                 assert!(contrast(theme.danger_foreground, theme.danger) >= TEXT);

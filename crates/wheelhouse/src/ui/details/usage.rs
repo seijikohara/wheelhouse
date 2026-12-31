@@ -1,21 +1,18 @@
 //! The history of the use of processors and memory.
 
 use gpui_kit::{
-    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder,
-    Role, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, canvas,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, PathBuilder, Role,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, canvas,
     component::{ActiveTheme as _, v_flex},
     div, fill, point, px, size,
 };
 use wheelhouse_core::{Amounts, Error, Object};
 
-use super::{
-    DetailsPanel,
-    overview::{fact, section},
-};
+use super::{DetailsPanel, overview::section};
 use crate::{
     format,
     model::usage::{Graph, graph},
-    ui::elements::{caption, plain},
+    ui::elements::{Fact, caption, fact, facts, plain},
 };
 
 const HEIGHT: f32 = 32.;
@@ -53,7 +50,7 @@ impl DetailsPanel {
             let graph = graph(&history, read)?;
             Some(render_graph(id, name, graph, latest, print, cx))
         };
-        let rows: Vec<Div> = [
+        let rows: Vec<Fact> = [
             row("cpu-history", "CPU", |used| used.cpu_millis, format::cpu),
             row(
                 "memory-history",
@@ -77,7 +74,8 @@ impl DetailsPanel {
                 .aria_label(text.clone())
                 .child(caption(text, cx))
         });
-        let content = v_flex().gap_3().children(rows).children(note);
+        let graphs = (!rows.is_empty()).then(|| facts(rows));
+        let content = v_flex().gap_3().children(graphs).children(note);
         Some(section("CPU and memory", content).into_any_element())
     }
 }
@@ -88,6 +86,9 @@ fn problem_text(error: &Error) -> String {
 
 /// Draws an amount over the time, and describes it in words. `latest` names the time of the
 /// last value.
+///
+/// The charts of the components place the values at equal distances, so they cannot show
+/// a gap between two measurements.
 fn render_graph(
     id: &'static str,
     name: &'static str,
@@ -95,7 +96,7 @@ fn render_graph(
     latest: &'static str,
     print: fn(u64) -> String,
     cx: &App,
-) -> Div {
+) -> Fact {
     let text = format!(
         "{} {latest}, {} to {} in {}",
         print(graph.latest),
@@ -159,5 +160,5 @@ fn render_graph(
         .gap_1()
         .child(drawing.w_full().h(px(HEIGHT)))
         .child(caption(text, cx));
-    fact(name, content, cx)
+    fact(name, content)
 }

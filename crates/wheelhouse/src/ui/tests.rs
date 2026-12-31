@@ -7,8 +7,11 @@ mod stopping;
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Context, ElementId, Entity, ScrollDelta, TestAppContext,
-    VisualTestContext, base::Root, point, px, size, test::TestWindowExt as _,
+    AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, ScrollDelta, TestAppContext,
+    VisualTestContext, Window,
+    base::Root,
+    point, px, size,
+    test::{TestEventExt as _, TestWindowExt as _},
 };
 use wheelhouse_core::{
     Context as ClusterContext, Error, Namespaces, Notice, Object, ObjectRef, Owner, ResourceType,
@@ -79,6 +82,36 @@ impl<'a> TestApp<'a> {
                 window.render_frame(cx);
                 window.press(key, cx);
             })
+            .unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// Presses a key, holds it until macOS repeats it, and releases it.
+    fn press_long(&mut self, key: &str) {
+        const REPEATS: usize = 5;
+        for is_held in std::iter::once(false).chain([true; REPEATS]) {
+            self.act(|window, cx| window.key_down(key, is_held, cx));
+        }
+        self.act(|window, cx| window.key_up(key, cx));
+    }
+
+    /// Moves the focus with the Tab key to an element.
+    fn focus_by_tab(&mut self, id: impl Into<ElementId>) {
+        const MOST_STOPS: usize = 100;
+        let id = id.into();
+        for _ in 0..MOST_STOPS {
+            if self.has_focus(id.clone()) {
+                return;
+            }
+            self.press("tab");
+        }
+        panic!("The Tab key does not reach {id:?}");
+    }
+
+    /// Changes the window, and waits for the work that follows.
+    fn act(&mut self, act: impl FnOnce(&mut Window, &mut App)) {
+        self.cx
+            .update_window(self.window, |_, window, cx| act(window, cx))
             .unwrap();
         self.cx.run_until_parked();
     }
@@ -569,7 +602,7 @@ fn the_app_always_names_the_types_that_it_cannot_read(cx: &mut TestAppContext) {
     app.wait(Duration::from_secs(2));
     assert!(!app.has("attention-title"));
     assert!(app.shown_in("unreadable-kinds").contains("Secrets"));
-    assert_eq!(app.shown_in("placeholder-title"), "No known problem");
+    assert_eq!(app.shown_in("empty-title"), "No known problem");
 }
 
 #[gpui_kit::test]
@@ -582,7 +615,7 @@ fn all_namespaces_have_small_letters_in_a_sentence(cx: &mut TestAppContext) {
     assert!(title.contains("in all namespaces"), "{title}");
     app.engine.staging.forbid("ConfigMap");
     app.show(Destination::Kind(resource("ConfigMap")));
-    let title = app.shown_in("placeholder-title");
+    let title = app.shown_in("empty-title");
     assert!(title.ends_with("in all namespaces"), "{title}");
 }
 
@@ -1053,6 +1086,34 @@ fn two_contexts_have_different_deployments(cx: &mut TestAppContext) {
         cluster.details().unwrap().read(cx).object().clone()
     });
     assert_eq!(details.name(), "cart");
+}
+
+#[gpui_kit::test]
+fn a_held_key_opens_a_part_only_once(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.show(Destination::Comparison(None));
+    app.click("start-comparison");
+    let part = ("different", 0_usize);
+    let is_open = |app: &mut TestApp| {
+        app.cx
+            .update_window(app.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(part).expanded()
+            })
+            .unwrap()
+    };
+    // The page shows the fields of a few different objects at once.
+    assert_eq!(is_open(&mut app), Some(true));
+    app.click(part);
+    assert_eq!(is_open(&mut app), Some(false));
+    app.focus_by_tab(part);
+    for key in ["enter", "space"] {
+        let was_open = is_open(&mut app);
+        app.press_long(key);
+        assert_ne!(is_open(&mut app), was_open, "{key}");
+        assert!(app.has_focus(part), "{key}");
+    }
 }
 
 #[gpui_kit::test]

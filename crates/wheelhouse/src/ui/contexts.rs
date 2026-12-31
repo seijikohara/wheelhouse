@@ -7,6 +7,7 @@ use gpui_kit::{
     Window,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         h_flex,
         input::{Input, InputEvent, InputState},
@@ -22,8 +23,8 @@ use wheelhouse_core::Context;
 use super::{
     Shell,
     elements::{
-        NO_VERIFICATION, Placeholder, banner, caption, code, icon_button, no_verification_mark,
-        plain, reading, scroll_area,
+        NO_VERIFICATION, alert, caption, code, empty_actions, explained, icon_button,
+        no_verification_mark, plain, reading, scroll_area,
     },
 };
 use crate::{
@@ -265,10 +266,12 @@ impl ContextsPage {
                             .into_any_element()
                     }))
                 }
-                Err(error) => elements.push(
-                    banner(IconName::TriangleAlert, cx.theme().red, plain(&error), cx)
-                        .into_any_element(),
-                ),
+                Err(error) => {
+                    let id = ("file-problem", position);
+                    let icon = IconName::TriangleAlert;
+                    let problem = alert(id, icon, AlertVariant::Error, plain(&error));
+                    elements.push(problem.into_any_element());
+                }
             }
         }
         elements
@@ -303,15 +306,15 @@ impl Render for ContextsPage {
                 })
         };
         if !has_contexts {
-            return Placeholder::new(IconName::ShipWheel, "No clusters yet")
-                .explanation(
-                    "Wheelhouse reads the files in KUBECONFIG, or ~/.kube/config if KUBECONFIG \
+            return explained(
+                IconName::ShipWheel,
+                "No clusters yet",
+                "Wheelhouse reads the files in KUBECONFIG, or ~/.kube/config if KUBECONFIG \
                      is not set. The files contain no context. Add the kubeconfig file of a \
                      cluster to start.",
-                )
-                .action(add("add-first-file").primary())
-                .render(cx)
-                .into_any_element();
+            )
+            .content(empty_actions(add("add-first-file").primary()))
+            .into_any_element();
         }
         let rows = self.render_groups(cx);
         let is_empty = rows.is_empty();

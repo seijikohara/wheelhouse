@@ -44,7 +44,8 @@ use crate::{
     theme::TITLE,
     ui::{
         elements::{
-            Placeholder, caption, copy, icon_button, interruption, plain, reading, state_shape,
+            caption, copy, empty, empty_actions, explained, icon_button, interruption, plain,
+            reading, state_shape,
         },
         object_commands::{self, ObjectCommand},
         selection::Selection,
@@ -527,33 +528,26 @@ impl ListPage {
                     Error::Forbidden(_) => format!("You cannot list {names}{place}"),
                     _ => format!("Cannot read the {}", names.to_lowercase()),
                 };
-                Placeholder::new(IconName::Ban, title)
-                    .explanation(plain(error))
-                    .action(retry)
-                    .render(cx)
+                explained(IconName::Ban, title, plain(error))
+                    .content(empty_actions(retry))
                     .into_any_element()
             }
             WatchState::Live if self.entries.is_empty() => {
-                Placeholder::new(IconName::Box, format!("No {names}{place}"))
-                    .render(cx)
-                    .into_any_element()
+                empty(IconName::Box, format!("No {names}{place}")).into_any_element()
             }
-            WatchState::Live => {
-                Placeholder::new(IconName::Search, format!("No {names} match the search"))
-                    .action(
-                        Button::new("show-all")
-                            .outline()
-                            .label("Show all")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.health = None;
-                                this.search
-                                    .update(cx, |search, cx| search.set_value("", window, cx));
-                                this.arrange(cx);
-                            })),
-                    )
-                    .render(cx)
-                    .into_any_element()
-            }
+            WatchState::Live => empty(IconName::Search, format!("No {names} match the search"))
+                .content(empty_actions(
+                    Button::new("show-all")
+                        .outline()
+                        .label("Show all")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.health = None;
+                            this.search
+                                .update(cx, |search, cx| search.set_value("", window, cx));
+                            this.arrange(cx);
+                        })),
+                ))
+                .into_any_element(),
         }
     }
 

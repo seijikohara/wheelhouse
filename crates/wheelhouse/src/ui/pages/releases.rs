@@ -10,6 +10,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, StyledExt as _,
+        alert::AlertVariant,
         button::Button,
         h_flex,
         resizable::{h_resizable, resizable_panel},
@@ -32,11 +33,11 @@ use crate::{
         ClusterModel, Loaded,
         release::{health, state, store_name},
     },
-    theme::{BODY, CAPTION, TITLE, lamp},
+    theme::{BODY, CAPTION, TITLE},
     ui::{
         elements::{
-            Placeholder, banner, caption, measure_width, plain, reading, scroll_area, size_beside,
-            state_shape,
+            alert, caption, empty, empty_actions, explained, measure_width, plain, reading,
+            scroll_area, size_beside, state_shape,
         },
         sidebar,
     },
@@ -406,32 +407,28 @@ impl ReleasesPage {
                     Error::Forbidden(_) => "You cannot read the Helm releases",
                     _ => "Cannot read the Helm releases",
                 };
-                Placeholder::new(IconName::Ban, title)
-                    .explanation(format!(
-                        "Helm stores them in Secrets or in ConfigMaps. {}",
-                        plain(error)
-                    ))
-                    .action(
-                        Button::new("retry-releases")
-                            .outline()
-                            .label("Try again")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.releases = Loaded::Reading;
-                                this.read(window, cx);
-                                cx.notify();
-                            })),
-                    )
-                    .render(cx)
+                let reason = plain(error);
+                let explanation = format!("Helm stores them in Secrets or in ConfigMaps. {reason}");
+                let retry = Button::new("retry-releases")
+                    .outline()
+                    .label("Try again")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.releases = Loaded::Reading;
+                        this.read(window, cx);
+                        cx.notify();
+                    }));
+                explained(IconName::Ban, title, explanation)
+                    .content(empty_actions(retry))
                     .into_any_element()
             }
             Loaded::Ready(Releases { releases, hidden }) if releases.is_empty() => {
                 let place = self.model.read(cx).namespace_phrase();
-                let mut empty =
-                    Placeholder::new(IconName::Package, format!("No Helm releases in {place}"));
-                if let Some((store, error)) = hidden {
-                    empty = empty.explanation(hidden_text(*store, error));
+                let (icon, title) = (IconName::Package, format!("No Helm releases in {place}"));
+                match hidden {
+                    Some((store, error)) => explained(icon, title, hidden_text(*store, error)),
+                    None => empty(icon, title),
                 }
-                empty.render(cx).into_any_element()
+                .into_any_element()
             }
             Loaded::Ready(Releases { releases, hidden }) => {
                 let now = Timestamp::now();
@@ -452,15 +449,9 @@ impl ReleasesPage {
                     .collect();
                 let hidden = hidden.as_ref().map(|(store, error)| {
                     let text = hidden_text(*store, error);
-                    div()
-                        .id("hidden-releases")
-                        .test_support()
-                        .role(Role::Note)
-                        .aria_label(text.clone())
-                        .flex_none()
-                        .px_4()
-                        .pb_2()
-                        .child(banner(IconName::TriangleAlert, lamp(cx), text, cx))
+                    let id = "hidden-releases";
+                    let note = alert(id, IconName::TriangleAlert, AlertVariant::Warning, text);
+                    div().flex_none().px_4().pb_2().child(note)
                 });
                 let measure = measure_width(
                     cx.entity(),

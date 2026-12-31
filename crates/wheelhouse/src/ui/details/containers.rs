@@ -14,13 +14,13 @@ use wheelhouse_insight::Health;
 
 use super::{
     DetailsPanel,
-    overview::{fact, object_link, section},
+    overview::{object_link, section},
 };
 use crate::{
     format,
     model::kinds::{items, text},
     theme::{BODY, CAPTION, health_color},
-    ui::elements::{caption, code, load_bar, state_shape},
+    ui::elements::{Fact, caption, code, fact, facts, load_bar, state_shape},
 };
 
 /// The state of a container in words.
@@ -151,7 +151,7 @@ impl DetailsPanel {
             .unwrap_or(0);
         let theme = cx.theme();
         let (border, radius) = (theme.border, theme.radius);
-        let mut facts = Vec::new();
+        let mut known = Vec::new();
         if let Some(state) = &state
             && restarts > 0
         {
@@ -160,12 +160,12 @@ impl DetailsPanel {
                 Some(end) => format!("{count}. {end}"),
                 None => count,
             };
-            facts.push(fact("Restarted", text, cx));
+            known.push(fact("Restarted", text));
         }
-        facts.extend(render_loads(container, load, cx));
+        known.extend(render_loads(container, load, cx));
         let sources = self.render_sources(index, container, cx);
         if !sources.is_empty() {
-            facts.push(fact("Environment", v_flex().children(sources), cx));
+            known.push(fact("Environment", v_flex().children(sources)));
         }
         let mounts = items(container, "/volumeMounts").iter().map(|mount| {
             let mode = if mount["readOnly"] == true {
@@ -187,7 +187,7 @@ impl DetailsPanel {
             .map(|(line, _)| line)
             .collect();
         if !mounts.is_empty() {
-            facts.push(fact("Mounts", v_flex().gap_0p5().children(mounts), cx));
+            known.push(fact("Mounts", v_flex().gap_0p5().children(mounts)));
         }
         v_flex()
             .gap_2()
@@ -223,7 +223,7 @@ impl DetailsPanel {
                     .line_height(relative(1.45))
                     .text_color(cx.theme().muted_foreground),
             )
-            .children(facts)
+            .children((!known.is_empty()).then(|| facts(known)))
     }
 
     /// Shows the objects and the values that become variables of the environment.
@@ -286,8 +286,8 @@ impl DetailsPanel {
     }
 }
 
-/// Shows the use of the processors and of the memory with their limits.
-fn render_loads(container: &Value, load: Option<&ContainerUsage>, cx: &App) -> Vec<Div> {
+/// Returns the use of the processors and of the memory with their limits.
+fn render_loads(container: &Value, load: Option<&ContainerUsage>, cx: &App) -> Vec<Fact> {
     let resources = &container["resources"];
     let described = |amount: &str| {
         let request = text(resources, &format!("/requests/{amount}"));
@@ -316,7 +316,7 @@ fn render_loads(container: &Value, load: Option<&ContainerUsage>, cx: &App) -> V
                 .child(load_bar(used, limits.0, limits.1, cx).w_full()),
             None => v_flex().child(caption(described(amount), cx)),
         };
-        fact(name, content, cx)
+        fact(name, content)
     };
     let used = load.and_then(|load| load.used).unwrap_or_default();
     let limits = |read: fn(&wheelhouse_core::Amounts) -> Option<u64>| match load {

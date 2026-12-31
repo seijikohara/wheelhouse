@@ -1,9 +1,10 @@
 //! The result of a comparison.
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, IntoElement, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
-    component::{ActiveTheme as _, StyledExt as _, button::Button, h_flex, v_flex},
+    AnyElement, App, Context, Div, IntoElement, ParentElement as _, Styled as _,
+    component::{
+        ActiveTheme as _, StyledExt as _, button::Button, collapsible::Collapsible, h_flex, v_flex,
+    },
     div,
     prelude::FluentBuilder as _,
     px, relative,
@@ -22,7 +23,10 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         details::object_link,
-        elements::{Placeholder, caption, disclosure, heading, plain, reading, scroll_area},
+        elements::{
+            caption, disclosure, empty, empty_actions, explained, heading, plain, reading,
+            scroll_area,
+        },
     },
 };
 
@@ -128,13 +132,13 @@ fn field(difference: &Difference, cx: &App) -> Div {
 impl ComparisonPage {
     pub(super) fn render_results(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.state {
-            State::New => Placeholder::new(IconName::Columns2, "Compare two places")
-                .explanation(
-                    "Select two contexts or two namespaces. The app compares the objects with \
-                     the same name, and changes nothing.",
-                )
-                .render(cx)
-                .into_any_element(),
+            State::New => explained(
+                IconName::Columns2,
+                "Compare two places",
+                "Select two contexts or two namespaces. The app compares the objects with \
+                 the same name, and changes nothing.",
+            )
+            .into_any_element(),
             State::Working(_) => {
                 reading("Reading the objects of both places…", cx).into_any_element()
             }
@@ -143,25 +147,23 @@ impl ComparisonPage {
                     Error::Forbidden(_) => format!("You cannot read the objects in {place}"),
                     _ => format!("Cannot read the objects in {place}"),
                 };
-                let page = Placeholder::new(IconName::Ban, title).explanation(plain(error));
+                let page = explained(IconName::Ban, title, plain(error));
                 // The same attempt cannot succeed without a new selection.
                 let page = if matches!(error, Error::ServerChanged { .. }) {
                     page
                 } else {
-                    page.action(
+                    page.content(empty_actions(
                         Button::new("retry-comparison")
                             .outline()
                             .label("Try again")
                             .on_click(cx.listener(|this, _, window, cx| this.compare(window, cx))),
-                    )
+                    ))
                 };
-                page.render(cx).into_any_element()
+                page.into_any_element()
             }
             State::Ready(report) if report.comparison.is_empty() => {
                 let names = plural(&report.resource);
-                Placeholder::new(IconName::Box, format!("No {names} in either place"))
-                    .render(cx)
-                    .into_any_element()
+                empty(IconName::Box, format!("No {names} in either place")).into_any_element()
             }
             State::Ready(report) => {
                 let content = self.render_report(report, cx);
@@ -227,13 +229,17 @@ impl ComparisonPage {
             .map(|(index, (name, differences))| {
                 let is_open = self.open.contains(name);
                 let name = name.clone();
-                v_flex()
+                let title = h_flex()
+                    .min_w_0()
+                    .gap_2()
+                    .child(div().min_w_0().truncate().font_medium().child(name.clone()))
+                    .child(caption(format::count(differences.len(), "field"), cx).flex_none());
+                // A closed part draws no fields.
+                let shown = if is_open { differences.as_slice() } else { &[] };
+                Collapsible::new()
+                    .open(is_open)
                     .child(
-                        disclosure(("different", index), is_open, cx)
-                            .test_support()
-                            .aria_label(name.clone())
-                            .child(div().min_w_0().truncate().font_medium().child(name.clone()))
-                            .child(caption(format::count(differences.len(), "field"), cx))
+                        disclosure(("different", index), is_open, name.clone(), title, cx)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.open.remove(&name) {
                                     this.open.insert(name.clone());
@@ -241,19 +247,19 @@ impl ComparisonPage {
                                 cx.notify();
                             })),
                     )
-                    .children(is_open.then(|| {
+                    .content(
                         v_flex()
                             .pl(px(INDENT))
                             .pb_3()
                             .text_size(CAPTION)
                             .line_height(relative(1.5))
-                            .children(differences.iter().map(|difference| {
+                            .children(shown.iter().map(|difference| {
                                 field(difference, cx)
                                     .py_1p5()
                                     .border_b_1()
                                     .border_color(cx.theme().border)
-                            }))
-                    }))
+                            })),
+                    )
             })
             .collect();
         let more = report.comparison.different.len().saturating_sub(MOST_NAMES);

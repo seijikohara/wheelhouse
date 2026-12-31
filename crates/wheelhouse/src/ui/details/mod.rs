@@ -41,7 +41,7 @@ use crate::{
     },
     theme::{BODY, CAPTION, TITLE, health_color},
     ui::{
-        elements::{Placeholder, caption, icon_button, plain, reading, scroll_area, state_shape},
+        elements::{caption, explained, icon_button, plain, reading, scroll_area, state_shape},
         log_view::{LogEvent, LogView},
         object_commands::{self, ObjectCommand},
         shell_view::ShellRequest,
@@ -391,15 +391,15 @@ impl DetailsPanel {
             return match self.state.state() {
                 WatchState::Loading => reading("Reading the details…", cx).into_any_element(),
                 WatchState::Interrupted(error) => {
-                    Placeholder::new(IconName::Ban, "Cannot read the details")
-                        .explanation(plain(error))
-                        .render(cx)
+                    explained(IconName::Ban, "Cannot read the details", plain(error))
                         .into_any_element()
                 }
-                WatchState::Live => Placeholder::new(IconName::Box, "The object does not exist")
-                    .explanation("Another person or a program can have deleted it.")
-                    .render(cx)
-                    .into_any_element(),
+                WatchState::Live => explained(
+                    IconName::Box,
+                    "The object does not exist",
+                    "Another person or a program can have deleted it.",
+                )
+                .into_any_element(),
             };
         };
         let area = |content: AnyElement| {
@@ -409,16 +409,16 @@ impl DetailsPanel {
             DetailTab::Overview => area(self.render_overview(&object, cx)),
             DetailTab::Events => match &self.events {
                 Loaded::Reading => reading("Reading the events…", cx).into_any_element(),
-                Loaded::Failed(error) => Placeholder::new(IconName::Ban, "Cannot read the events")
-                    .explanation(plain(error))
-                    .render(cx)
-                    .into_any_element(),
-                Loaded::Ready(events) if events.is_empty() => {
-                    Placeholder::new(IconName::List, "No events")
-                        .explanation("The cluster forgets an event after about an hour.")
-                        .render(cx)
+                Loaded::Failed(error) => {
+                    explained(IconName::Ban, "Cannot read the events", plain(error))
                         .into_any_element()
                 }
+                Loaded::Ready(events) if events.is_empty() => explained(
+                    IconName::List,
+                    "No events",
+                    "The cluster forgets an event after about an hour.",
+                )
+                .into_any_element(),
                 Loaded::Ready(events) => area(events::render(events, cx)),
             },
             DetailTab::Yaml => match &self.yaml {

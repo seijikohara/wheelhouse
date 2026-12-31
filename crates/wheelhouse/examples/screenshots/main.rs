@@ -10,7 +10,8 @@
 //!
 //! A name after the folder renders only the scenes whose names contain it. With
 //! `--all`, the example also renders the states that the documentation does not
-//! show. With `--small`, the window has its smallest size.
+//! show. With `--small`, the window has its smallest size. With `--large`, the window
+//! has the largest text.
 
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc, time::Duration};
 
@@ -38,6 +39,8 @@ use wheelhouse::{
 use wheelhouse_core::{Check, Control, Error, Namespaces, ObjectRef, RemainingPod};
 
 const WINDOW: Size<Pixels> = size(px(1_440.), px(900.));
+/// The largest text size in the settings.
+const LARGE_TEXT: u8 = 22;
 /// The home folder of the user of the invented clusters. It does not exist on this Mac.
 const HOME: &str = "/Users/mina";
 
@@ -503,6 +506,10 @@ fn main() -> Result<()> {
     } else {
         WINDOW
     };
+    let mut values = Values::default();
+    if has("--large") {
+        values.text_size = LARGE_TEXT;
+    }
 
     // SAFETY: the program has no other threads yet.
     unsafe { std::env::set_var("HOME", HOME) };
@@ -521,7 +528,7 @@ fn main() -> Result<()> {
             ("dark", WindowAppearance::Dark),
         ] {
             let name = format!("{name}-{suffix}");
-            let image = render(appearance, size, *act)
+            let image = render(appearance, size, values.clone(), *act)
                 .with_context(|| format!("Failed to render {name}"))?;
             save(Path::new(&folder), &name, image)?;
             count += 1;
@@ -532,7 +539,12 @@ fn main() -> Result<()> {
 }
 
 /// Opens the window, performs the steps, and returns the image.
-fn render(appearance: WindowAppearance, size: Size<Pixels>, act: Act) -> Result<RgbaImage> {
+fn render(
+    appearance: WindowAppearance,
+    size: Size<Pixels>,
+    values: Values,
+    act: Act,
+) -> Result<RgbaImage> {
     let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
         gpui_kit::platform::current_headless_renderer()
@@ -541,7 +553,7 @@ fn render(appearance: WindowAppearance, size: Size<Pixels>, act: Act) -> Result<
         gpui_kit::init(cx);
         theme::init(cx);
         wheelhouse_terminal::init(cx);
-        Settings::temporary(Values::default(), cx);
+        Settings::temporary(values, cx);
         actions::init(cx);
         cx.set_reduce_motion(true);
     });

@@ -16,7 +16,8 @@ use gpui_kit::{
     Role, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
     Window,
     component::{
-        ActiveTheme as _, Sizable as _,
+        Sizable as _,
+        alert::AlertVariant,
         button::{Button, ButtonVariants as _},
         input::{InputEvent, InputState},
         scroll::Scrollbar,
@@ -29,7 +30,7 @@ use gpui_kit::{
 use jiff::{SignedDuration, Timestamp};
 use wheelhouse_core::{Error, LogQuery, LogSource, LogUpdate, ObjectRef};
 
-use super::elements::{Placeholder, banner, caption, plain, reading};
+use super::elements::{alert, caption, empty_actions, explained, plain, reading};
 use crate::{
     assets::IconName,
     format,
@@ -445,7 +446,7 @@ impl LogView {
         text
     }
 
-    fn render_problems(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_problems(&self) -> Option<AnyElement> {
         let (source, error) = self.problems.last()?;
         let name = source.as_ref().map(|source| format!("{}: ", source.pod));
         let more = self.problems.len() - 1;
@@ -456,41 +457,46 @@ impl LogView {
             plain(error),
             more.unwrap_or_default()
         );
-        let content = banner(IconName::TriangleAlert, cx.theme().yellow, text, cx);
+        let icon = IconName::TriangleAlert;
+        let content = alert("log-problem", icon, AlertVariant::Warning, text);
         Some(div().px_2().pb_2().child(content).into_any_element())
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.is_previous && !self.problems.is_empty() {
-            return Placeholder::new(IconName::ScrollText, "No log before a restart")
-                .explanation("The container did not restart, or the node removed its earlier log.")
-                .render(cx)
-                .into_any_element();
+            return explained(
+                IconName::ScrollText,
+                "No log before a restart",
+                "The container did not restart, or the node removed its earlier log.",
+            )
+            .into_any_element();
         }
         if let Some((_, error)) = self.problems.last() {
-            return Placeholder::new(IconName::Ban, "Cannot read the log")
-                .explanation(plain(error))
-                .action(
+            return explained(IconName::Ban, "Cannot read the log", plain(error))
+                .content(empty_actions(
                     Button::new("retry-log")
                         .outline()
                         .small()
                         .label("Try again")
                         .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
-                )
-                .render(cx)
+                ))
                 .into_any_element();
         }
         if !self.buffer.is_empty() {
-            return Placeholder::new(IconName::Search, "No line contains the text")
-                .explanation("The search covers only the lines in this view.")
-                .render(cx)
-                .into_any_element();
+            return explained(
+                IconName::Search,
+                "No line contains the text",
+                "The search covers only the lines in this view.",
+            )
+            .into_any_element();
         }
         if self.is_ended {
-            return Placeholder::new(IconName::ScrollText, "The log has no lines")
-                .explanation("The program wrote nothing in the selected time.")
-                .render(cx)
-                .into_any_element();
+            return explained(
+                IconName::ScrollText,
+                "The log has no lines",
+                "The program wrote nothing in the selected time.",
+            )
+            .into_any_element();
         }
         reading("Waiting for the first line…", cx).into_any_element()
     }
@@ -524,7 +530,7 @@ impl Render for LogView {
                 .into_any_element()
         };
         let problems = (!self.shown.is_empty())
-            .then(|| self.render_problems(cx))
+            .then(|| self.render_problems())
             .flatten();
         let missing = self.buffer.is_shortened().then(|| {
             let lines = format::digits(Settings::get(cx).log_lines as usize);
