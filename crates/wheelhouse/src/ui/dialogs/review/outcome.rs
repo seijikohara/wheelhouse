@@ -107,6 +107,8 @@ fn affects_all(error: &Error) -> bool {
                 | Error::ServerChanged { .. }
                 | Error::Unauthorized
                 | Error::Unreachable { .. }
+                | Error::ProviderBusy { .. }
+                | Error::ProviderFailed { .. }
                 | Error::Certificate { .. }
                 | Error::TimedOut(_)
                 | Error::NoProgram { .. }
@@ -141,6 +143,17 @@ mod tests {
             server: String::new(),
         };
         assert_eq!(run(moved), [1, 2]);
+        let busy = Error::ProviderBusy {
+            provider: String::new(),
+            pause: None,
+        };
+        assert_eq!(run(busy), [1, 2]);
+        let failed = Error::ProviderFailed {
+            provider: String::new(),
+            code: 503,
+            pause: None,
+        };
+        assert_eq!(run(failed), [1, 2]);
     }
 
     #[test]

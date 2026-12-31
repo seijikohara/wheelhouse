@@ -1,15 +1,18 @@
 //! The errors of this crate.
 
-use std::{fmt, io, path::PathBuf};
+use std::{fmt, io, path::PathBuf, time::Duration};
 
 use http::StatusCode;
-use kube::core::Status;
+use jiff::Timestamp;
+use kube::{client::AuthError, core::Status};
 use serde_json::Value;
 
 use crate::RemainingPod;
 
 /// The longest part of an unknown response that an error contains, in characters.
 const LONGEST_EXCERPT: usize = 300;
+/// The shortest pause that a message shows in minutes.
+const LONG_PAUSE: Duration = Duration::from_secs(120);
 /// The cause of the Kubernetes API for a field that belongs to another manager.
 const CAUSE_FIELD_MANAGER: &str = "FieldManagerConflict";
 
@@ -60,6 +63,10 @@ pub enum Error {
         /// The explanation of the program.
         message: ProgramMessage,
     },
+    /// The sign-in of the user ends soon, and `helm` cannot renew it. The change did not run.
+    /// To run it, call the function again with the time after the user accepted it.
+    #[error("The sign-in ends at {0}, and Helm cannot renew it. The change did not run")]
+    SignInEnds(Timestamp),
     /// The API server does not know the user.
     #[error("The cluster rejected your credentials. Sign in again, and then reconnect")]
     Unauthorized,
@@ -92,13 +99,36 @@ pub enum Error {
         /// The explanation of the API server.
         message: String,
     },
-    /// The API server cannot be reached.
+    /// The API server or the identity provider of the user cannot be reached.
     #[error("{server} cannot be reached: {message}. Check the network and the VPN")]
     Unreachable {
-        /// The address of the API server.
+        /// The address of the API server, or the name of the identity provider.
         server: String,
         /// The reason.
         message: String,
+    },
+    /// The identity provider of the user accepts no more requests at the moment. The sign-in
+    /// of the user stays valid.
+    #[error("{provider} is busy. Wait for {}, and try again", in_words(*.pause))]
+    ProviderBusy {
+        /// The name of the identity provider.
+        provider: String,
+        /// The time that the provider requests.
+        pause: Option<Duration>,
+    },
+    /// The identity provider of the user has an internal problem. The sign-in of the user
+    /// stays valid.
+    #[error(
+        "{provider} answered with the HTTP status {code}. Wait for {}, and try again",
+        in_words(*.pause)
+    )]
+    ProviderFailed {
+        /// The name of the identity provider.
+        provider: String,
+        /// The HTTP status.
+        code: u16,
+        /// The time that the provider requests.
+        pause: Option<Duration>,
     },
     /// The certificate of the API server is not trusted.
     #[error(
@@ -221,7 +251,9 @@ impl Error {
     pub(crate) fn is_temporary(&self) -> bool {
         match self {
             Self::Unconfirmed(error) => error.is_temporary(),
-            Self::Unreachable { .. } => true,
+            Self::Unreachable { .. } | Self::ProviderBusy { .. } | Self::ProviderFailed { .. } => {
+                true
+            }
             Self::Rejected { code, .. } => [
                 StatusCode::TOO_MANY_REQUESTS,
                 StatusCode::BAD_GATEWAY,
@@ -313,7 +345,8 @@ impl Error {
         };
         let mut current: Option<&(dyn std::error::Error + 'static)> = Some(error);
         while let Some(error) = current {
-            if error.is::<ProtectedRequest>() {
+            // The app sends no request without the credentials.
+            if error.is::<ProtectedRequest>() || error.is::<AuthError>() {
                 return false;
             }
             if let Some(error) = error.downcast_ref::<hyper_util::client::legacy::Error>() {
@@ -329,10 +362,15 @@ impl Error {
     pub(crate) fn from_kube(error: kube::Error, server: &str) -> Self {
         match error {
             kube::Error::Api(status) => Self::from_status(&status),
-            kube::Error::Service(error) => match error.downcast_ref::<ProtectedRequest>() {
-                Some(ProtectedRequest(context)) => Self::Protected(context.clone()),
-                None => Self::from_transport(&*error, server),
-            },
+            kube::Error::Service(error) => {
+                if let Some(ProtectedRequest(context)) = error.downcast_ref() {
+                    return Self::Protected(context.clone());
+                }
+                match error.downcast::<AuthError>() {
+                    Ok(error) => Self::from_auth(*error),
+                    Err(error) => Self::from_transport(&*error, server),
+                }
+            }
             kube::Error::HyperError(error) => Self::from_transport(&error, server),
             kube::Error::UpgradeConnection(error) => Self::Rejected {
                 code: 0,
@@ -342,17 +380,21 @@ impl Error {
                 server: server.to_owned(),
                 message: error.to_string(),
             },
-            kube::Error::Auth(error) => Self::NotPossible(match error {
-                kube::client::AuthError::ReadTokenFile(error, path) => {
-                    format!("The token file {} cannot be read: {error}", path.display())
-                }
-                _ => "The credentials in the kubeconfig are not valid".to_owned(),
-            }),
+            kube::Error::Auth(error) => Self::from_auth(error),
             kube::Error::HttpError(_) => {
                 Self::NotPossible("The request contains characters that are not valid".to_owned())
             }
             _ => Self::UnknownResponse("the request".to_owned()),
         }
+    }
+
+    fn from_auth(error: AuthError) -> Self {
+        Self::NotPossible(match error {
+            AuthError::ReadTokenFile(error, path) => {
+                format!("The token file {} cannot be read: {error}", path.display())
+            }
+            _ => "The credentials in the kubeconfig are not valid".to_owned(),
+        })
     }
 }
 
@@ -365,6 +407,16 @@ impl From<ProtectedRequest> for Error {
 impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         Self::Io(error.to_string())
+    }
+}
+
+/// Returns a pause for a sentence.
+fn in_words(pause: Option<Duration>) -> String {
+    match pause.map(|pause| pause.as_secs()) {
+        None | Some(0) => "some time".to_owned(),
+        Some(1) => "1 second".to_owned(),
+        Some(seconds) if seconds < LONG_PAUSE.as_secs() => format!("{seconds} seconds"),
+        Some(seconds) => format!("{} minutes", seconds.div_ceil(60)),
     }
 }
 
@@ -483,6 +535,19 @@ mod tests {
         };
         assert_eq!(code, 502);
         assert!(message.len() < 400, "{message}");
+    }
+
+    #[test]
+    fn a_busy_provider_requests_a_pause() {
+        for (pause, text) in [
+            (None, "some time"),
+            (Some(0), "some time"),
+            (Some(1), "1 second"),
+            (Some(119), "119 seconds"),
+            (Some(121), "3 minutes"),
+        ] {
+            assert_eq!(in_words(pause.map(Duration::from_secs)), text);
+        }
     }
 
     #[test]

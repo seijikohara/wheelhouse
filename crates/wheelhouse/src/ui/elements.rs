@@ -1,10 +1,12 @@
 //! Small elements that several parts of the window share.
 
+use std::ops::Range;
+
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Role, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, StyledText, TestSupportExt as _,
-    Window,
+    AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, Entity, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, ScrollHandle,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, StyledText,
+    TestSupportExt as _, Window, canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -447,6 +449,38 @@ pub fn scroll_area(
                 .inset_0()
                 .child(Scrollbar::vertical(handle)),
         )
+}
+
+/// Returns the limits of the size of an area that shares a space with a page. A small space
+/// has a smaller upper limit, so the page keeps its smallest size.
+pub fn size_beside(limits: (f32, f32), page: f32, space: Pixels) -> Range<Pixels> {
+    let (least, most) = (px(limits.0), px(limits.1));
+    least..most.min(space - px(page)).max(least)
+}
+
+/// Measures the width of the area around the element for a view. The columns of a list depend
+/// on the width, which is known only after the layout. The area needs a relative position.
+pub fn measure_width<V: 'static>(
+    view: Entity<V>,
+    known: fn(&V) -> Pixels,
+    keep: fn(&mut V, Pixels),
+) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| {
+            let width = bounds.size.width;
+            if known(view.read(cx)) != width {
+                cx.defer(move |cx| {
+                    view.update(cx, |view, cx| {
+                        keep(view, width);
+                        cx.notify();
+                    });
+                });
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 /// Returns a button with only an icon. The tooltip and VoiceOver use `label`.

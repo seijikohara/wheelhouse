@@ -34,8 +34,8 @@ use crate::{
 };
 
 /// The number of pods or fields with their names.
-const NAMES: usize = 6;
-/// The height of a pod in a list in pixels.
+pub(super) const NAMES: usize = 6;
+/// The height of a line in a list of pods in pixels.
 const POD: f32 = 20.;
 /// The largest height of a list of pods in pixels. A longer list scrolls.
 const PODS: f32 = 160.;
@@ -74,7 +74,7 @@ pub(super) fn explain(error: &Error) -> String {
         let (reason, state) = explain_stop(node, remaining.len(), error);
         return match pods.as_slice() {
             [] => format!("{reason} {state}"),
-            pods => format!("{reason} {state}: {}", pods.join(", ")),
+            pods => format!("{reason} {state}: {}", pods.join("; ")),
         };
     }
     let text = plain(error);
@@ -104,21 +104,22 @@ fn explain_stop(node: &str, remaining: usize, error: &Error) -> (String, String)
 /// Describes a pod that a drain did not stop.
 fn remaining_text(pod: &RemainingPod) -> String {
     let name = pod_text(&pod.pod);
-    match &pod.blocked_by {
-        Some(budget) => format!("{name} waits for the disruption budget {budget}"),
+    match &pod.wait_reason {
+        Some(reason) => format!("{name} waits: {reason}"),
         None => name,
     }
 }
 
 /// Returns the name of a pod with its namespace. A node has the pods of all namespaces.
-fn pod_text(pod: &ObjectRef) -> String {
+pub(super) fn pod_text(pod: &ObjectRef) -> String {
     match pod.namespace() {
         Some(namespace) => format!("{} in {namespace}", pod.name()),
         None => pod.name().to_owned(),
     }
 }
 
-/// Lists pods. A long list scrolls.
+/// Lists pods. A long list scrolls, and a long line continues below, because its end can
+/// name the reason why a pod waits.
 fn pod_list(
     id: &'static str,
     title: &str,
@@ -128,9 +129,8 @@ fn pod_list(
     let label = format!("{title}: {}", pods.join(", "));
     let rows = pods.iter().map(|pod| {
         div()
-            .h(px(POD))
+            .line_height(px(POD))
             .flex_none()
-            .truncate()
             .child(SharedString::from(pod.clone()))
     });
     let rows = v_flex().text_size(BODY).children(rows);
@@ -139,7 +139,9 @@ fn pod_list(
         .test_support()
         .role(Role::Group)
         .aria_label(label)
-        .h(px((pods.len() as f32 * POD).min(PODS)))
+        .flex()
+        .flex_col()
+        .max_h(px(PODS))
         .child(scroll_area("pods", scroll, |area| area.child(rows)))
 }
 
@@ -374,15 +376,22 @@ impl ReviewDialog {
         let left = progress.remaining.len();
         let done = progress.total.saturating_sub(left);
         let rows = progress.remaining.iter().take(NAMES).map(|pod| {
-            let state = match &pod.blocked_by {
-                Some(budget) => format!("waits for the disruption budget {budget}"),
+            let state = match &pod.wait_reason {
+                Some(reason) => format!("waits: {reason}"),
                 None => "ends".to_owned(),
             };
             h_flex()
+                .items_start()
                 .gap_2()
                 .text_size(BODY)
-                .child(div().min_w_0().truncate().child(pod.pod.name().to_owned()))
-                .child(caption(state, cx))
+                .child(
+                    div()
+                        .max_w_1_2()
+                        .flex_none()
+                        .truncate()
+                        .child(pod.pod.name().to_owned()),
+                )
+                .child(div().flex_1().min_w_0().child(caption(state, cx)))
         });
         v_flex()
             .gap_2()
@@ -545,12 +554,31 @@ impl Render for ReviewDialog {
             _ => None,
         };
         let failure = failure.map(|failure| self.render_failure(failure, cx));
-        let checking = matches!(self.preview, Preview::Waiting)
-            .then(|| caption("The cluster checks the change…", cx));
+        // The user can confirm a drain while the cluster still checks it.
+        let is_checking = matches!(self.preview, Preview::Waiting)
+            || (self.question.is_checking() && !self.is_working());
+        let checking = is_checking.then(|| {
+            let text = "The cluster checks the change…";
+            div()
+                .id("checking")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(text)
+                .child(caption(text, cx))
+        });
         let progress = match &self.state {
             State::Working(Some(progress)) => Some(self.render_progress(progress, cx)),
             _ => None,
         };
+        let stopped = self.helm_change().filter(|_| self.is_stopping);
+        let stopping = stopped.map(|change| {
+            let text = change.result_of_stop();
+            paragraph(text.clone())
+                .id("stopping")
+                .test_support()
+                .role(Role::Status)
+                .aria_label(text)
+        });
         let obstacle = self
             .obstacle(cx)
             .map(|text| banner(IconName::Lock, cx.theme().yellow, text, cx));
@@ -581,10 +609,14 @@ impl Render for ReviewDialog {
             .children(obstacle)
             .children(failure)
             .children(rejection)
+            .children(self.render_checks(cx))
+            .children(self.render_notices(cx))
+            .children(self.render_sign_in_end(cx))
             .children(self.diff.as_ref().map(|diff| diff.render(cx)))
             .children(checking)
             .children(lines)
             .children(name)
             .children(progress)
+            .children(stopping)
     }
 }

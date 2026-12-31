@@ -5,6 +5,7 @@ mod events;
 mod overview;
 mod relations;
 mod shell;
+mod usage;
 mod values;
 mod yaml;
 
@@ -14,7 +15,7 @@ use futures_util::StreamExt as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
         button::Button,
@@ -446,6 +447,7 @@ impl Render for DetailsPanel {
         let content = self.render_content(cx);
         v_flex()
             .id("details-panel")
+            .test_support()
             .size_full()
             .bg(cx.theme().background)
             .when(self.is_deleted, |this| this.opacity(0.7))

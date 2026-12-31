@@ -1,7 +1,7 @@
 //! Tests of the changes that did not run, or whose result is not known.
 
 use gpui_kit::{ClipboardItem, KeyDownEvent, Keystroke};
-use wheelhouse_core::{Control, RemainingPod};
+use wheelhouse_core::{Check, Control, RemainingPod};
 
 use super::*;
 use crate::{engine::Api as _, testing::context};
@@ -375,7 +375,7 @@ impl TestApp<'_> {
     }
 
     /// Opens the dialog that returns a release to an earlier revision.
-    fn ask_to_roll_back(&mut self) {
+    pub(super) fn ask_to_roll_back(&mut self) {
         self.press("cmd-6");
         self.press("end");
         self.click(3_usize);
@@ -394,6 +394,24 @@ fn a_context_with_another_server_needs_a_new_selection(cx: &mut TestAppContext) 
     let title = app.shown_in("placeholder-title");
     assert_eq!(title, "staging leads to another server");
     assert!(!app.has("connect"));
+    app.click("select-context");
+    app.click(("context", 0_usize));
+    assert!(app.read(|model| model.api().is_some()));
+    assert_eq!(app.servers().last().unwrap(), NEW_SERVER);
+}
+
+#[gpui_kit::test]
+fn a_reconnect_to_another_server_needs_a_new_selection(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    // The watches read the changed kubeconfig after a reconnect.
+    app.engine.move_context("staging", NEW_SERVER);
+    app.engine.staging.interrupt_with(server_changed());
+    app.wait(Duration::from_secs(2));
+    assert!(app.read(|model| model.api().is_none()));
+    let title = app.shown_in("placeholder-title");
+    assert_eq!(title, "staging leads to another server");
+    app.engine.staging.restore();
     app.click("select-context");
     app.click(("context", 0_usize));
     assert!(app.read(|model| model.api().is_some()));
@@ -476,6 +494,10 @@ fn a_comparison_needs_a_new_selection_for_another_server(cx: &mut TestAppContext
     assert!(app.comparison().is_some());
 }
 
+/// The answer of an API server to an eviction that a disruption budget forbids.
+const BLOCKED: &str = "Cannot evict pod as it would violate the pod's disruption budget. The \
+                       disruption budget web needs 2 healthy pods and has 2 currently";
+
 impl TestApp<'_> {
     /// Returns the names of the running pods on a node.
     fn pods_on(&self, node: &str) -> Vec<String> {
@@ -489,7 +511,7 @@ impl TestApp<'_> {
         let names: Vec<String> = self.pods_on("node-a").into_iter().take(count).collect();
         let remaining = names.iter().map(|name| RemainingPod {
             pod: self.object("Pod", name),
-            blocked_by: Some("web-budget".to_owned()),
+            wait_reason: Some(BLOCKED.to_owned()),
         });
         let error = Error::DrainStopped {
             node: "node-a".to_owned(),
@@ -523,6 +545,80 @@ fn a_drain_names_its_pods(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_drain_shows_the_pods_that_the_cluster_keeps(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let names = app.pods_on("node-a");
+    let budget = Error::Rejected {
+        code: 429,
+        message: "The disruption budget guard needs 2 healthy pods".to_owned(),
+    };
+    let staging = app.engine.staging.clone();
+    staging.answer_check(&names[0], Check::Refused(budget));
+    app.run(ObjectCommand::Drain, app.object("Node", "node-a"));
+    let checks = app.shown_in("review-checks");
+    let start = format!("The cluster refuses 1 of {} evictions now", names.len());
+    assert!(checks.starts_with(&start), "{checks}");
+    assert!(
+        checks.contains(&names[0]) && checks.contains("budget guard"),
+        "{checks}"
+    );
+    // The drain waits for the budget, so the user can start it.
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls().len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_deletion_shows_the_answer_of_the_cluster_for_each_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.run(ObjectCommand::Delete, app.object("Deployment", "cart"));
+    assert!(!app.has("review-checks"));
+    app.press("escape");
+    app.wait(Duration::from_secs(1));
+
+    let staging = app.engine.staging.clone();
+    let forbidden = Error::Forbidden("deployments is forbidden".to_owned());
+    staging.answer_check("web", Check::Refused(forbidden));
+    staging.answer_check("api", Check::Unavailable("The webhook a is old".to_owned()));
+    let objects = ["api", "web", "cart"].map(|name| app.object("Deployment", name));
+    app.run_all(ObjectCommand::Delete, &objects);
+    let checks = app.shown_in("review-checks");
+    assert_eq!(
+        checks,
+        "The cluster refuses 1 of 3 deletions now. \
+         web: You have no permission: deployments is forbidden. \
+         The cluster did not check 1 of 3 deletions. The webhook a is old"
+    );
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls().len(), 3);
+}
+
+#[gpui_kit::test]
+fn a_closed_dialog_ends_the_checks(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let staging = app.engine.staging.clone();
+    for (command, object, closes) in [
+        (
+            ObjectCommand::Delete,
+            ("Deployment", "web"),
+            "cancel-change",
+        ),
+        (ObjectCommand::Drain, ("Node", "node-a"), "cancel-change"),
+        (ObjectCommand::Drain, ("Node", "node-a"), "perform"),
+    ] {
+        app.run(command, app.object(object.0, object.1));
+        assert!(!staging.has_ended_questions());
+        app.click(closes);
+        assert!(staging.has_ended_questions(), "{command:?}");
+        app.wait(Duration::from_secs(1));
+    }
+}
+
+#[gpui_kit::test]
 fn a_stopped_drain_tells_the_state_of_the_node(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("staging");
@@ -537,7 +633,8 @@ fn a_stopped_drain_tells_the_state_of_the_node(cx: &mut TestAppContext) {
     );
     assert!(reason.contains("2 pods still run"), "{reason}");
     assert!(names.iter().all(|name| reason.contains(name)), "{reason}");
-    assert!(reason.contains("web-budget"), "{reason}");
+    let waiting = format!("{} in shop waits: {BLOCKED}", names[0]);
+    assert!(reason.contains(&waiting), "{reason}");
     app.click("copy-uncordon");
     let copied = app.cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.unwrap(), "kubectl --context=staging uncordon node-a");
@@ -651,7 +748,17 @@ fn a_shell_can_run_the_commands_of_helm(cx: &mut TestAppContext) {
         .engine
         .staging
         .releases(&Namespaces::All, &Control::default());
-    let release = release.unwrap().remove(0);
+    let releases = release.unwrap().releases;
+    let release = releases[0].clone();
+    let other = releases.iter().find(|release| release.name == "rates");
+    let command = model.read_with(app.cx, |model, _| {
+        let proposal = Proposals::new(model).uninstall_release(other.unwrap());
+        proposal.commands[0].clone()
+    });
+    assert!(
+        command.starts_with("HELM_DRIVER=configmap helm "),
+        "{command}"
+    );
     let commands = model.read_with(app.cx, |model, _| {
         let proposals = Proposals::new(model);
         [

@@ -10,7 +10,7 @@
 //!
 //! A name after the folder renders only the scenes whose names contain it. With
 //! `--all`, the example also renders the states that the documentation does not
-//! show.
+//! show. With `--small`, the window has its smallest size.
 
 use std::{fs::File, io::BufWriter, path::Path, sync::Arc, time::Duration};
 
@@ -24,8 +24,9 @@ use image::{
     DynamicImage, RgbaImage,
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
+use jiff::{SignedDuration, Timestamp};
 use wheelhouse::{
-    actions,
+    MIN_WINDOW_SIZE, actions,
     assets::Assets,
     engine::{Api as _, Engine as _},
     model::{ClusterModel, Destination, DetailTab},
@@ -34,15 +35,45 @@ use wheelhouse::{
     theme,
     ui::Shell,
 };
-use wheelhouse_core::{Control, Error, ObjectRef, RemainingPod};
+use wheelhouse_core::{Check, Control, Error, Namespaces, ObjectRef, RemainingPod};
 
 const WINDOW: Size<Pixels> = size(px(1_440.), px(900.));
 /// The home folder of the user of the invented clusters. It does not exist on this Mac.
 const HOME: &str = "/Users/mina";
 
+/// The answer of an API server to an eviction that a disruption budget forbids.
+const BLOCKED: &str = "Cannot evict pod as it would violate the pod's disruption budget. The \
+                       disruption budget web needs 2 healthy pods and has 2 currently";
+
+/// The time between two measurements of the use of a new installation.
+const METRICS_INTERVAL: Duration = Duration::from_secs(30);
+/// The measurements for a graph of 20 minutes.
+const MEASUREMENTS: usize = 40;
+
+/// Opens the dialog for a new revision of a release, and fills its fields.
+fn open_upgrade(scene: &mut Scene) -> Result<()> {
+    scene.open("staging")?;
+    scene.press("cmd-6 end")?;
+    scene.click("upgrade")?;
+    scene.input("https://charts.example.com")?;
+    scene.press("tab tab cmd-a")?;
+    scene.input("2.2.0")?;
+    scene.press("tab cmd-a")?;
+    scene.input("replicaCount: 5\nservice:\n  type: ClusterIP\n")
+}
+
 /// The positions of the tabs of a release.
 const MANIFEST: usize = 2;
 const HISTORY: usize = 3;
+
+/// Asks for a rollback of a release.
+fn ask_to_roll_back(scene: &mut Scene) -> Result<()> {
+    scene.open("staging")?;
+    scene.press("cmd-6 end")?;
+    scene.click(HISTORY)?;
+    scene.click(("changes", 3_u32))?;
+    scene.click(("roll-back", 3_u32))
+}
 
 /// Changes the window before the picture.
 type Act = fn(&mut Scene<'_>) -> Result<()>;
@@ -53,6 +84,8 @@ struct Scene<'a> {
     window: AnyWindowHandle,
     shell: Entity<Shell>,
     engine: Arc<InventedEngine>,
+    /// Whether the work in the background waits, so a change does not end.
+    holds_work: bool,
 }
 
 impl Scene<'_> {
@@ -100,6 +133,13 @@ impl Scene<'_> {
         self.cx.run_until_parked();
     }
 
+    /// Lets the app measure the use several times.
+    fn measure(&mut self) {
+        for _ in 0..MEASUREMENTS {
+            self.wait(METRICS_INTERVAL);
+        }
+    }
+
     /// Types a text into the field with the focus.
     fn input(&mut self, text: &str) -> Result<()> {
         self.update(|window, cx| window.input(text, cx))
@@ -124,7 +164,9 @@ impl Scene<'_> {
             window.draw(cx).clear(cx);
             act(window, cx);
         })?;
-        self.cx.run_until_parked();
+        if !self.holds_work {
+            self.cx.run_until_parked();
+        }
         Ok(())
     }
 }
@@ -193,6 +235,33 @@ const OTHER: &[(&str, Act)] = &[
         scene.open("staging")?;
         scene.press("cmd-2 down shift-down shift-down cmd-backspace")
     }),
+    ("other-deleted", |scene| {
+        scene.open("staging")?;
+        scene.press("cmd-2 down shift-down cmd-backspace")?;
+        scene.click("perform")?;
+        scene.wait(Duration::from_secs(1));
+        Ok(())
+    }),
+    ("other-create-again", |scene| {
+        scene.open("staging")?;
+        scene.press("cmd-2 down shift-down cmd-backspace")?;
+        scene.click("perform")?;
+        scene.wait(Duration::from_secs(1));
+        scene.click("create-again")
+    }),
+    ("other-delete-refused", |scene| {
+        scene.open("staging")?;
+        let forbidden = Error::Forbidden(
+            "deployments.apps \"api\" is forbidden: User \"mina\" cannot delete resource \
+             \"deployments\" in API group \"apps\" in the namespace \"shop\""
+                .to_owned(),
+        );
+        let reason = "admission webhook \"policy.example.com\" does not support dry run";
+        let staging = &scene.engine.staging;
+        staging.answer_check("api", Check::Refused(forbidden));
+        staging.answer_check("cart", Check::Unavailable(reason.to_owned()));
+        scene.press("cmd-3 down shift-down shift-down cmd-backspace")
+    }),
     ("other-drain", |scene| {
         scene.open("staging")?;
         scene.press("cmd-5 down")?;
@@ -204,7 +273,7 @@ const OTHER: &[(&str, Act)] = &[
         let plan = staging.pods_to_drain("node-a", &Control::default())?;
         let remaining = plan.pods.into_iter().take(3).map(|pod| RemainingPod {
             pod: pod.pod,
-            blocked_by: Some("web".to_owned()),
+            wait_reason: Some(BLOCKED.to_owned()),
         });
         let error = Error::DrainStopped {
             node: "node-a".to_owned(),
@@ -294,6 +363,26 @@ const OTHER: &[(&str, Act)] = &[
         }
         scene.click(("stop-port", 0_usize))
     }),
+    ("other-events", |scene| {
+        scene.open("staging")?;
+        scene.show(Destination::Kind(resource("Event")))?;
+        scene.press("home")
+    }),
+    ("other-pod-events", |scene| {
+        scene.open("staging")?;
+        scene.press("cmd-2")?;
+        scene.show(Destination::Object(pod("api")?, DetailTab::Events))
+    }),
+    ("other-all-namespaces", |scene| {
+        scene.open("staging")?;
+        scene.model(|model, cx| model.set_namespaces(Namespaces::All, cx))?;
+        scene.press("cmd-3 down")
+    }),
+    ("other-releases-everywhere", |scene| {
+        scene.open("staging")?;
+        scene.model(|model, cx| model.set_namespaces(Namespaces::All, cx))?;
+        scene.press("cmd-6 down")
+    }),
     ("other-node", |scene| {
         scene.open("staging")?;
         scene.press("cmd-5 down")
@@ -302,9 +391,65 @@ const OTHER: &[(&str, Act)] = &[
         scene.open("staging")?;
         scene.press("cmd-4 down")
     }),
+    ("other-node-use", |scene| {
+        scene.open("staging")?;
+        scene.measure();
+        let node = object("Node", "node-b");
+        scene.show(Destination::Object(node, DetailTab::Overview))
+    }),
+    ("other-pod-use", |scene| {
+        scene.open("staging")?;
+        scene.measure();
+        scene.show(Destination::Object(pod("web")?, DetailTab::Overview))
+    }),
     ("other-releases", |scene| {
         scene.open("staging")?;
         scene.press("cmd-6 down down down")
+    }),
+    ("other-upgrade", |scene| open_upgrade(scene)),
+    ("other-upgrade-review", |scene| {
+        open_upgrade(scene)?;
+        scene.click("review-upgrade")?;
+        scene.wait(Duration::from_secs(1));
+        Ok(())
+    }),
+    ("other-stop-rollback", |scene| {
+        ask_to_roll_back(scene)?;
+        scene.holds_work = true;
+        scene.click("perform")?;
+        scene.click("cancel-change")
+    }),
+    ("other-stop-uninstall", |scene| {
+        scene.open("staging")?;
+        scene.press("cmd-6 end")?;
+        scene.click("uninstall")?;
+        scene.holds_work = true;
+        scene.click("perform")?;
+        scene.click("cancel-change")
+    }),
+    ("other-quit-rollback", |scene| {
+        ask_to_roll_back(scene)?;
+        scene.holds_work = true;
+        scene.click("perform")?;
+        let shell = scene.shell.clone();
+        scene.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                shell.can_close(window, cx);
+            });
+        })
+    }),
+    ("other-sign-in-end", |scene| {
+        let end = Timestamp::now() + SignedDuration::from_mins(10);
+        scene.engine.staging.end_sign_in_at(end);
+        ask_to_roll_back(scene)?;
+        scene.click("perform")?;
+        scene.wait(Duration::from_secs(1));
+        Ok(())
+    }),
+    ("other-releases-hidden", |scene| {
+        scene.engine.staging.forbid("ConfigMap");
+        scene.open("staging")?;
+        scene.press("cmd-6 down")
     }),
     ("other-manifest", |scene| {
         scene.open("staging")?;
@@ -351,7 +496,13 @@ fn main() -> Result<()> {
     let folder = arguments.next().context("Pass the folder for the images")?;
     let (options, names): (Vec<_>, Vec<_>) =
         arguments.partition(|argument| argument.starts_with("--"));
-    let has_all = options.iter().any(|option| option == "--all");
+    let has = |name: &str| options.iter().any(|option| option == name);
+    let has_all = has("--all");
+    let size = if has("--small") {
+        MIN_WINDOW_SIZE
+    } else {
+        WINDOW
+    };
 
     // SAFETY: the program has no other threads yet.
     unsafe { std::env::set_var("HOME", HOME) };
@@ -370,8 +521,8 @@ fn main() -> Result<()> {
             ("dark", WindowAppearance::Dark),
         ] {
             let name = format!("{name}-{suffix}");
-            let image =
-                render(appearance, *act).with_context(|| format!("Failed to render {name}"))?;
+            let image = render(appearance, size, *act)
+                .with_context(|| format!("Failed to render {name}"))?;
             save(Path::new(&folder), &name, image)?;
             count += 1;
         }
@@ -381,7 +532,7 @@ fn main() -> Result<()> {
 }
 
 /// Opens the window, performs the steps, and returns the image.
-fn render(appearance: WindowAppearance, act: Act) -> Result<RgbaImage> {
+fn render(appearance: WindowAppearance, size: Size<Pixels>, act: Act) -> Result<RgbaImage> {
     let text_system = gpui_kit::platform::current_platform(true).text_system();
     let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Assets), || {
         gpui_kit::platform::current_headless_renderer()
@@ -396,7 +547,7 @@ fn render(appearance: WindowAppearance, act: Act) -> Result<RgbaImage> {
     });
     let engine = Arc::new(InventedEngine::default());
     let mut shell = None;
-    let window = cx.open_window(WINDOW, |window, cx| {
+    let window = cx.open_window(size, |window, cx| {
         let view = cx.new(|cx| Shell::new(engine.clone(), window, cx));
         shell = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
@@ -409,6 +560,7 @@ fn render(appearance: WindowAppearance, act: Act) -> Result<RgbaImage> {
         window: window.into(),
         shell: shell.context("The window has a content")?,
         engine: engine.clone(),
+        holds_work: false,
     };
     act(&mut scene)?;
     // A part of the layout needs the size from the previous drawing.

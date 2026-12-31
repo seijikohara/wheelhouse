@@ -1,7 +1,12 @@
 //! The invented Helm releases.
 
 use jiff::{SignedDuration, Timestamp};
-use wheelhouse_core::{Namespaces, Release, ReleaseContent};
+use wheelhouse_core::{
+    Namespaces, Release, ReleaseContent, ReleaseStore, ReleaseUpgrade, ReviewedUpgrade,
+};
+
+/// The newest version of every chart.
+const NEWEST: &str = "30.0.0";
 
 fn release(namespace: &str, name: &str, version: &str, revision: u32, days: i64) -> Release {
     Release {
@@ -14,6 +19,7 @@ fn release(namespace: &str, name: &str, version: &str, revision: u32, days: i64)
         app_version: Some(version.to_owned()),
         description: "Upgrade complete".to_owned(),
         updated_at: Some(Timestamp::now() - SignedDuration::from_hours(24 * days)),
+        store: ReleaseStore::default(),
         uid: String::new(),
         problem: None,
     }
@@ -29,6 +35,10 @@ pub fn releases(namespaces: &Namespaces) -> Vec<Release> {
             ..release("shop", "search", "2.1.0", 4, 1)
         },
         release("payments", "ledger", "7.3.1", 12, 14),
+        Release {
+            store: ReleaseStore::ConfigMaps,
+            ..release("payments", "rates", "1.9.2", 2, 40)
+        },
     ];
     if let Namespaces::Some(names) = namespaces {
         releases.retain(|release| names.contains(&release.namespace));
@@ -40,7 +50,7 @@ pub fn releases(namespaces: &Namespaces) -> Vec<Release> {
 pub fn damaged(release: &Release) -> Release {
     let (name, revision) = (&release.name, release.revision);
     let problem = format!(
-        "The secret \"sh.helm.release.v1.{name}.v{revision}\" contains another release than its \
+        "The Secret \"sh.helm.release.v1.{name}.v{revision}\" contains another release than its \
          labels name. Find out who created it"
     );
     Release {
@@ -87,5 +97,29 @@ pub fn content(release: &Release) -> ReleaseContent {
             version = release.chart_version,
         ),
         notes: String::new(),
+    }
+}
+
+/// Returns the effect of an upgrade.
+pub fn review(upgrade: &ReleaseUpgrade) -> ReviewedUpgrade {
+    let before = content(&upgrade.release);
+    let version = upgrade.version.as_deref().unwrap_or(NEWEST).to_owned();
+    let release = Release {
+        revision: upgrade.release.revision + 1,
+        status: "pending-upgrade".to_owned(),
+        app_version: Some(version.clone()),
+        chart_version: version,
+        description: "Dry run complete".to_owned(),
+        ..upgrade.release.clone()
+    };
+    ReviewedUpgrade {
+        upgrade: upgrade.clone(),
+        before,
+        after: ReleaseContent {
+            values: upgrade.values.clone(),
+            ..content(&release)
+        },
+        hooks: vec!["Job/migrate".to_owned()],
+        folder_digest: None,
     }
 }

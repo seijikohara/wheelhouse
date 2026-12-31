@@ -12,8 +12,15 @@ use crate::{Error, ShellEnvironment, error::ProgramMessage, process};
 
 /// The time for a sign-in. Some programs open a browser and wait for the user.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
-/// The crate renews credentials that expire within this time.
-const EXPIRY_MARGIN: SignedDuration = SignedDuration::from_secs(60);
+/// The crate renews credentials at most this time before their end.
+const LONGEST_MARGIN: SignedDuration = SignedDuration::from_secs(60);
+/// The divisor of the life of credentials for a shorter margin. Some providers give a token
+/// for one minute, and the longest margin would renew it before each request.
+const MARGIN_DIVISOR: i32 = 4;
+/// The time in which new credentials stay in use, even if they seem to be expired. The clock
+/// of the Mac can be ahead of the clock that set their end.
+pub(crate) const FIRST_USE: SignedDuration =
+    SignedDuration::from_secs(if cfg!(test) { 2 } else { 10 });
 /// The variable that tells a program about the cluster and the terminal.
 const EXEC_INFO: &str = "KUBERNETES_EXEC_INFO";
 const DEFAULT_VERSION: &str = "client.authentication.k8s.io/v1";
@@ -32,8 +39,39 @@ pub(crate) struct CredentialProgram {
 /// The credentials of a user. The type has no debug output.
 pub(crate) struct Credentials {
     status: Status,
-    /// The time when the credentials end.
-    pub expires_at: Option<Timestamp>,
+    /// `None` means that the credentials have no known end.
+    pub lifetime: Option<Lifetime>,
+}
+
+/// The time in which credentials are valid.
+#[derive(Clone, Copy)]
+pub(crate) struct Lifetime {
+    /// `None` means that another program received the credentials at an unknown time.
+    pub received_at: Option<Timestamp>,
+    pub expires_at: Timestamp,
+}
+
+impl Lifetime {
+    /// Returns whether the credentials need a renewal before the next request.
+    pub fn is_ending(self) -> bool {
+        self.is_ending_at(Timestamp::now())
+    }
+
+    fn is_ending_at(self, now: Timestamp) -> bool {
+        let margin = match self.received_at {
+            Some(received_at) => {
+                // The age is negative after a correction of the clock.
+                let age = now.duration_since(received_at);
+                if age >= SignedDuration::ZERO && age < FIRST_USE {
+                    return false;
+                }
+                let life = self.expires_at.duration_since(received_at);
+                (life / MARGIN_DIVISOR).clamp(SignedDuration::ZERO, LONGEST_MARGIN)
+            }
+            None => LONGEST_MARGIN,
+        };
+        self.expires_at.duration_since(now) <= margin
+    }
 }
 
 #[derive(Deserialize)]
@@ -110,7 +148,7 @@ impl CredentialProgram {
         if !finished.status.success() {
             return Err(Error::Authentication {
                 program: self.program.clone(),
-                message: finished.message,
+                message: finished.message(None),
             });
         }
         // The parser can quote the output in its error, so the error stays here.
@@ -128,7 +166,11 @@ impl CredentialProgram {
             .map(str::parse)
             .transpose()
             .map_err(|_| failure("The answer has no valid expiration time".to_owned()))?;
-        Ok(Credentials { status, expires_at })
+        let lifetime = expires_at.map(|expires_at| Lifetime {
+            received_at: Some(Timestamp::now()),
+            expires_at,
+        });
+        Ok(Credentials { status, lifetime })
     }
 }
 
@@ -146,12 +188,6 @@ impl Credentials {
         user.client_certificate_data = client_certificate_data.map(encode);
         user.client_key_data = client_key_data.map(encode).map(Into::into);
     }
-}
-
-/// Returns whether credentials end too soon for another request.
-pub(crate) fn is_expiring(expires_at: Option<Timestamp>) -> bool {
-    // A subtraction from the time of a program can leave the valid range.
-    expires_at.is_some_and(|time| time <= Timestamp::now() + EXPIRY_MARGIN)
 }
 
 fn encode(text: String) -> String {
@@ -224,10 +260,52 @@ printf '{"status": {"token": "%s-%s", "expirationTimestamp": "2020-01-01T00:00:0
             }),
         );
         let credentials = sign_in(&program).ok().unwrap();
-        assert!(is_expiring(credentials.expires_at));
-        assert!(!is_expiring(None));
-        assert!(is_expiring(Some(Timestamp::MIN)) && !is_expiring(Some(Timestamp::MAX)));
+        let expires_at = credentials.lifetime.unwrap().expires_at;
+        assert_eq!(expires_at.to_string(), "2020-01-01T00:00:00Z");
         assert_eq!(credentials.status.token.as_deref(), Some("blue-shop"));
+    }
+
+    #[test]
+    fn the_margin_depends_on_the_life() {
+        let time = |second: i64| Timestamp::from_second(second).unwrap();
+        // Each case has the life at the reception, and the age with the first renewal.
+        for (life, renewal) in [
+            (3600, 3540),
+            (240, 180),
+            (60, 45),
+            (40, 30),
+            // The end is in the past, because the clock of the Mac is ahead.
+            (0, 2),
+            (-600, 2),
+        ] {
+            let lifetime = Lifetime {
+                received_at: Some(time(1000)),
+                expires_at: time(1000 + life),
+            };
+            assert!(!lifetime.is_ending_at(time(1000)), "{life}");
+            assert!(!lifetime.is_ending_at(time(999 + renewal)), "{life}");
+            assert!(lifetime.is_ending_at(time(1000 + renewal)), "{life}");
+        }
+        // Someone corrects the clock after the reception of the credentials.
+        let ahead = Lifetime {
+            received_at: Some(time(5000)),
+            expires_at: time(1300),
+        };
+        assert!(!ahead.is_ending_at(time(1299)) && ahead.is_ending_at(time(1300)));
+        // Nobody knows when another program received the credentials.
+        let mut known = Lifetime {
+            received_at: None,
+            expires_at: time(1000),
+        };
+        assert!(!known.is_ending_at(time(939)) && known.is_ending_at(time(940)));
+        // A program can return each time.
+        for received_at in [None, Some(Timestamp::MIN), Some(Timestamp::MAX)] {
+            known.received_at = received_at;
+            known.expires_at = Timestamp::MIN;
+            assert!(known.is_ending());
+            known.expires_at = Timestamp::MAX;
+            assert!(!known.is_ending());
+        }
     }
 
     #[test]

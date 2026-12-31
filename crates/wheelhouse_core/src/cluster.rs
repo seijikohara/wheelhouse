@@ -1,6 +1,6 @@
 //! The entry point of the crate.
 
-use std::{fmt, net::SocketAddr, sync::Arc};
+use std::{fmt, net::SocketAddr, slice, sync::Arc};
 
 use jiff::Timestamp;
 use kube::api::AttachedProcess;
@@ -9,13 +9,14 @@ use crate::{
     Context, Control, Error, ShellEnvironment,
     access::{self, Action, Permissions},
     changes::{self, Change, Changed, ReviewedChange},
+    check::Check,
     collection::Update,
     connection::Connection,
     discovery::discover,
     drain::{self, DrainOptions, DrainPlan, DrainProgress},
     engine::Engine,
     forward::{ForwardStatus, forward},
-    helm::{self, Release, ReleaseContent},
+    helm::{self, Release, ReleaseContent, ReleaseUpgrade, Releases, ReviewedUpgrade},
     logs::{LogQuery, LogUpdate, read_logs},
     object::Object,
     relations::{self, Event, Relatives},
@@ -110,9 +111,12 @@ impl Cluster {
         self.connection().protection.allow_until(end);
     }
 
-    /// Connects all watches and logs again, and signs the user in again. Call the
-    /// function if the user asks for another attempt, or if the network changed.
-    /// The crate calls it after a sleep of the computer.
+    /// Connects all watches and logs again, and signs the user in again with the present
+    /// kubeconfig. Call the function if the user asks for another attempt, or if the network
+    /// changed. The crate calls it after a sleep of the computer.
+    ///
+    /// All requests fail with [`Error::ServerChanged`] if the kubeconfig leads to another
+    /// server.
     pub fn reconnect(&self) {
         self.connection().renew();
     }
@@ -308,9 +312,28 @@ impl Cluster {
     /// Returns an error if the change is not valid or not permitted, or if it has a
     /// conflict.
     pub fn preview(&self, change: &Change, control: &Control) -> Result<ReviewedChange, Error> {
+        let mut previews = self.preview_all(slice::from_ref(change), control)?;
+        previews.remove(0)
+    }
+
+    /// Asks the API server for the effect of several changes at the same time, and changes
+    /// nothing. The result has the answers in the order of the changes. See
+    /// [`Self::preview`].
+    ///
+    /// The checks of all deletions have a common limit of 10 seconds. A deletion without
+    /// an answer then has [`Check::Unavailable`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `control` cancels the operation.
+    pub fn preview_all(
+        &self,
+        changes: &[Change],
+        control: &Control,
+    ) -> Result<Vec<Result<ReviewedChange, Error>>, Error> {
         let namespace = &self.context.namespace;
-        let preview = changes::preview(self.connection(), namespace, change);
-        self.run(control, preview)
+        let previews = changes::preview(self.connection(), namespace, changes);
+        self.run(control, async { Ok(previews.await) })
     }
 
     /// Runs a change that the user reviewed, and returns its effect. After a failure,
@@ -353,6 +376,25 @@ impl Cluster {
     /// Returns an error if the API server rejects the request.
     pub fn pods_to_drain(&self, node: &str, control: &Control) -> Result<DrainPlan, Error> {
         self.run(control, drain::plan(self.connection(), node))
+    }
+
+    /// Asks the API server whether it accepts the eviction of each pod of a plan, and
+    /// changes nothing. The result has the answers in the order of the pods.
+    ///
+    /// The API server checks each eviction alone, so a disruption budget can allow each of
+    /// them, but not all at the same time. The checks have a common limit of 10 seconds. A
+    /// pod without an answer then has [`Check::Unavailable`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `control` cancels the operation.
+    pub fn check_evictions(
+        &self,
+        plan: &DrainPlan,
+        control: &Control,
+    ) -> Result<Vec<Check>, Error> {
+        let checks = drain::check_evictions(self.connection(), plan);
+        self.run(control, async { Ok(checks.await) })
     }
 
     /// Forbids new pods on a node, and deletes the present ones. The function respects
@@ -430,17 +472,14 @@ impl Cluster {
         self.run(control, usage::measure_pods(self.connection(), query))
     }
 
-    /// Reads the newest revision of all Helm releases. The user needs a permission to
-    /// read secrets. [`Release::problem`] marks the releases that the crate cannot use.
+    /// Reads the newest revision of all Helm releases in Secrets and in ConfigMaps.
+    /// [`Release::problem`] marks the releases that the crate cannot use.
     ///
     /// # Errors
     ///
-    /// Returns an error if the API server rejects the request.
-    pub fn releases(
-        &self,
-        namespaces: &Namespaces,
-        control: &Control,
-    ) -> Result<Vec<Release>, Error> {
+    /// Returns an error if the API server rejects the requests. A missing permission for
+    /// one of the two types is not an error.
+    pub fn releases(&self, namespaces: &Namespaces, control: &Control) -> Result<Releases, Error> {
         self.run(control, helm::releases(self.connection(), namespaces))
     }
 
@@ -454,7 +493,7 @@ impl Cluster {
         release: &Release,
         control: &Control,
     ) -> Result<Vec<Release>, Error> {
-        let history = helm::history(self.connection(), &release.namespace, &release.name);
+        let history = helm::history(self.connection(), release);
         self.run(control, history)
     }
 
@@ -477,35 +516,101 @@ impl Cluster {
         helm::is_installed(&self.environment)
     }
 
-    /// Returns a Helm release to the given old revision with the command `helm`. A
-    /// cancellation can leave the release in the state `pending-rollback`.
+    /// Returns a Helm release to the given old revision with the command `helm`. Helm ends at
+    /// once after a cancellation, so the release can keep the state `pending-rollback`.
     ///
     /// # Errors
     ///
     /// Returns an error if the context is protected, if `helm` is not installed, or if
     /// it fails. [`Error::Outdated`] means that another release has the name now.
-    pub fn roll_back_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
+    /// [`Error::SignInEnds`] means that the user must accept the end of the sign-in first.
+    /// `accepted_end` is the accepted time.
+    pub fn roll_back_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         let command = helm::Command::RollBack(release);
-        self.run_helm(command, control)
+        let work = command.prepare(self.connection(), &self.context, accepted_end);
+        self.change_release(work, control)
     }
 
-    /// Deletes a Helm release and its objects with the command `helm`.
+    /// Deletes a Helm release and its objects with the command `helm`. Helm ends at once after
+    /// a cancellation, so the release can keep the state `uninstalling` and some objects.
     ///
     /// # Errors
     ///
     /// Returns an error if the context is protected, if `helm` is not installed, or if
-    /// it fails. [`Error::Outdated`] means that another release has the name now.
-    pub fn uninstall_release(&self, release: &Release, control: &Control) -> Result<(), Error> {
+    /// it fails. [`Error::Outdated`] means that another release has the name now. See
+    /// [`Self::roll_back_release`] for [`Error::SignInEnds`] and `accepted_end`.
+    pub fn uninstall_release(
+        &self,
+        release: &Release,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
         let command = helm::Command::Uninstall(release);
-        self.run_helm(command, control)
+        let work = command.prepare(self.connection(), &self.context, accepted_end);
+        self.change_release(work, control)
     }
 
-    fn run_helm(&self, command: helm::Command, control: &Control) -> Result<(), Error> {
+    /// Returns the effect of an upgrade of a Helm release without performing it. The
+    /// command `helm` reads the chart, and the API server checks the objects.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context is protected, if `helm` is not installed, or if
+    /// it fails. [`Error::Outdated`] means that the release changed at the same time.
+    pub fn preview_upgrade(
+        &self,
+        upgrade: &ReleaseUpgrade,
+        control: &Control,
+    ) -> Result<ReviewedUpgrade, Error> {
+        let work = helm::preview(self.connection(), &self.environment, &self.context, upgrade);
+        self.run_helm(work, control)
+    }
+
+    /// Installs the reviewed version of a chart with the reviewed values. After a
+    /// cancellation, Helm has [`HELM_STOP_TIME`](crate::HELM_STOP_TIME) to store the state of
+    /// the release. Otherwise, the release keeps the state `pending-upgrade`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the context is protected, if `helm` is not installed, or if
+    /// it fails. [`Error::Outdated`] means that the release changed after the review. See
+    /// [`Self::roll_back_release`] for [`Error::SignInEnds`] and `accepted_end`.
+    pub fn upgrade_release(
+        &self,
+        reviewed: &ReviewedUpgrade,
+        accepted_end: Option<Timestamp>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        let work = helm::prepare_upgrade(self.connection(), &self.context, reviewed, accepted_end);
+        self.change_release(work, control)
+    }
+
+    /// Prepares and performs a change of a release. A cancellation ends the preparation at
+    /// once.
+    fn change_release<'a>(
+        &self,
+        prepare: impl Future<Output = Result<helm::Program<'a>, Error>>,
+        control: &Control,
+    ) -> Result<(), Error> {
+        let program = self.run_helm(prepare, control)?;
+        self.engine
+            .finish(program.perform(&self.environment, control))
+    }
+
+    fn run_helm<T>(
+        &self,
+        work: impl Future<Output = Result<T, Error>>,
+        control: &Control,
+    ) -> Result<T, Error> {
         // Helm does not use the connection of this crate, so it needs its own check.
         self.connection().protection.refuse()?;
         self.context.check_server()?;
-        let run = command.run(self.connection(), &self.environment, &self.context);
-        self.run(control, run)
+        self.run(control, work)
     }
 
     fn connection(&self) -> &Connection {

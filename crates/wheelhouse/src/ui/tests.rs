@@ -1,6 +1,8 @@
 //! Tests of the window with invented clusters.
 
 mod failures;
+mod small_window;
+mod stopping;
 
 use std::{sync::Arc, time::Duration};
 
@@ -9,7 +11,7 @@ use gpui_kit::{
     VisualTestContext, base::Root, point, px, size, test::TestWindowExt as _,
 };
 use wheelhouse_core::{
-    Context as ClusterContext, Error, Namespaces, Object, ObjectRef, ResourceType,
+    Context as ClusterContext, Error, Namespaces, Notice, Object, ObjectRef, Owner, ResourceType,
 };
 use wheelhouse_insight::Side;
 
@@ -759,6 +761,36 @@ fn the_search_finds_lines_of_a_log(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_details_show_the_history_of_the_use(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let pod = app.pod("web");
+    app.show_tab(pod.clone(), DetailTab::Overview);
+    assert!(!app.has("cpu-history"));
+    let note = app.shown_in("usage-note");
+    assert!(note.contains("the second measurement"), "{note}");
+    app.wait(Duration::from_secs(31));
+    app.wait(Duration::from_secs(31));
+    assert!(!app.has("usage-note"));
+    let cpu = app.shown_in("cpu-history");
+    assert!(cpu.starts_with("CPU: ") && cpu.contains(" now, "), "{cpu}");
+    assert!(cpu.ends_with(" in 1 minute"), "{cpu}");
+    assert!(app.shown_in("memory-history").contains(" MiB"));
+    app.show_tab(app.object("Node", "node-a"), DetailTab::Overview);
+    let cpu = app.shown_in("cpu-history");
+    assert_eq!(cpu, "CPU: 1.35 now, 1.15 to 1.35 in 1 minute");
+
+    // The history stays, and the reason for the missing values appears.
+    app.engine.staging.forbid("PodMetrics");
+    app.wait(Duration::from_secs(31));
+    app.show_tab(pod, DetailTab::Overview);
+    let cpu = app.shown_in("cpu-history");
+    assert!(cpu.contains(" last, ") && !cpu.contains(" now"), "{cpu}");
+    let note = app.shown_in("usage-note");
+    assert!(note.contains("Install metrics-server"), "{note}");
+}
+
+#[gpui_kit::test]
 fn a_shell_receives_the_keys(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.open("staging");
@@ -783,6 +815,33 @@ fn a_shell_receives_the_keys(cx: &mut TestAppContext) {
     app.press("cmd-k");
     app.wait(Duration::from_secs(1));
     assert!(!text(&app).contains("features.yaml"));
+}
+
+#[gpui_kit::test]
+fn the_option_key_of_an_open_shell_follows_the_settings(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.show_tab(app.pod("web"), DetailTab::Shell);
+    app.click("open-shell");
+    app.wait(Duration::from_secs(1));
+    // The invented shell shows the characters that it receives.
+    let prompt = |app: &mut TestApp<'_>| {
+        app.press("alt-5->[");
+        app.wait(Duration::from_secs(1));
+        let text = app
+            .cluster()
+            .read_with(app.cx, |cluster, cx| cluster.shell_text(cx).unwrap());
+        text.trim_end().ends_with('[')
+    };
+    assert!(!prompt(&mut app));
+    app.cx
+        .update(|cx| Settings::update(cx, |values| values.option_types_symbols = true));
+    app.cx.run_until_parked();
+    assert!(prompt(&mut app));
+
+    app.press("cmd-,");
+    app.click(("option-key", 0_u32));
+    assert!(!app.cx.read(|cx| Settings::get(cx).option_types_symbols));
 }
 
 #[gpui_kit::test]
@@ -1047,6 +1106,238 @@ fn a_release_returns_to_an_earlier_revision(cx: &mut TestAppContext) {
     assert!(!app.has("uninstall"));
 }
 
+impl TestApp<'_> {
+    /// Opens the dialog for a new revision of the release `search`, and enters the
+    /// location of its chart.
+    fn open_upgrade(&mut self, location: &str) {
+        self.open("staging");
+        self.press("cmd-6");
+        self.press("end");
+        self.click("upgrade");
+        self.input(location);
+    }
+}
+
+#[gpui_kit::test]
+fn an_upgrade_shows_its_differences_first(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_upgrade("https://charts.example.com");
+    // The version is after the button for a folder.
+    app.press("tab");
+    app.press("tab");
+    app.press("cmd-a");
+    app.input("2.2.0");
+    app.press("tab");
+    app.press("cmd-a");
+    app.input("replicaCount: 9\n");
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    assert!(app.has("differences"));
+    let text = app.shown_in("explanation");
+    assert!(
+        text.starts_with("Helm replaces search 2.1.0 with search 2.2.0, and creates revision 5."),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("the hooks of the chart: Job/migrate."),
+        "{text}"
+    );
+    // The first key goes to the button that cancels, and the values stay.
+    assert!(app.has_focus("cancel-change"));
+    app.press("enter");
+    app.wait(Duration::from_secs(1));
+    assert!(app.calls().is_empty());
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls(), ["helm upgrade search 2.2.0"]);
+    let upgrade = app.engine.staging.upgrades().remove(0);
+    assert_eq!(upgrade.location.to_string(), "https://charts.example.com");
+    assert_eq!(upgrade.version.as_deref(), Some("2.2.0"));
+    assert_eq!(upgrade.values, "replicaCount: 9\n");
+    assert!(!app.has("review-upgrade"));
+
+    // The next upgrade starts with the same location.
+    app.click("upgrade");
+    app.press("tab");
+    app.press("tab");
+    app.press("cmd-a");
+    app.press("backspace");
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    // An empty version selects the newest one.
+    assert_eq!(app.calls()[1..], ["helm upgrade search 30.0.0"]);
+    let id = app.context("staging").id();
+    let charts = app
+        .cx
+        .update(|cx| Settings::get(cx).contexts[&id].charts.clone());
+    assert_eq!(charts["secret/shop/search"], "https://charts.example.com");
+}
+
+#[gpui_kit::test]
+fn a_stop_ends_the_review_and_the_upgrade(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_upgrade("https://charts.example.com");
+    app.click_during_work("review-upgrade");
+    app.click_during_work("cancel-upgrade");
+    app.wait(Duration::from_secs(1));
+    // The fields stay for another attempt.
+    assert!(!app.has("perform"));
+    assert!(!app.has("upgrade-problem"));
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click_during_work("perform");
+    app.click_during_work("cancel-change");
+    app.wait(Duration::from_secs(1));
+    assert!(app.calls().is_empty());
+    // The dialog stays, so the user can try again.
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls().len(), 1);
+    assert!(!app.has("review-upgrade"));
+}
+
+#[gpui_kit::test]
+fn a_stopped_upgrade_ends_before_the_app(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_upgrade("https://charts.example.com");
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click_during_work("perform");
+    assert!(!app.has("stopping"));
+    app.click_during_work("cancel-change");
+    // Helm still stores the state of the release.
+    let text = app.shown_in("stopping");
+    assert!(text.contains("at most 10 seconds"), "{text}");
+    assert!(app.has_focus("cancel-change"));
+    app.press_during_work("enter");
+    app.press_during_work("escape");
+    assert!(app.has("stopping"), "the dialog stays open");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("stopping"));
+    assert!(app.has("review-error"));
+
+    app.click_during_work("perform");
+    app.click_during_work("cancel-change");
+    let question = app.quit_question();
+    assert!(!question.can_quit());
+    app.click_during_work("leave");
+    assert!(app.is_closed());
+    assert!(!question.can_quit(), "the change did not end");
+    app.cx.run_until_parked();
+    assert!(question.can_quit());
+}
+
+#[gpui_kit::test]
+fn an_upgrade_explains_its_problems(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_upgrade("charts/web");
+    app.press("enter");
+    let problem = app.shown_in("upgrade-problem");
+    assert!(problem.contains("starts with https://"), "{problem}");
+    app.press("cmd-a");
+    app.input("/charts/web");
+    let error = Error::NotPossible("Error: path \"/charts/web\" not found".to_owned());
+    app.engine
+        .staging
+        .fail("preview helm upgrade search", error);
+    app.press("enter");
+    app.wait(Duration::from_secs(1));
+    let problem = app.shown_in("upgrade-problem");
+    assert!(problem.contains("not found"), "{problem}");
+    // The app remembers only a location with a chart.
+    let id = app.context("staging").id();
+    let has_charts = app.cx.update(|cx| {
+        let context = Settings::get(cx).contexts.get(&id);
+        context.is_some_and(|context| !context.charts.is_empty())
+    });
+    assert!(!has_charts);
+    // A folder has no field for the version, so the next field contains the values.
+    app.press("tab");
+    app.press("tab");
+    app.input("a: 1\n");
+    app.click("cancel-upgrade");
+    assert!(app.has("stay"));
+    app.click("leave");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("review-upgrade"));
+}
+
+#[gpui_kit::test]
+fn the_releases_of_both_stores_are_in_the_list(cx: &mut TestAppContext) {
+    let open = |forbidden: Option<&'static str>, cx: &mut TestAppContext| {
+        let mut app = TestApp::new(cx);
+        if let Some(kind) = forbidden {
+            app.engine.staging.forbid(kind);
+        }
+        // An empty list selects all namespaces.
+        let id = app.context("staging").id();
+        app.cx.update(|cx| {
+            Settings::update(cx, |values| {
+                values.context(&id).namespaces = Some(Vec::new());
+            });
+        });
+        app.open("staging");
+        app.press("cmd-6");
+        let mut shown = Vec::new();
+        while app.has(("release", shown.len())) {
+            shown.push(app.shown_in(("release", shown.len())));
+        }
+        let hidden = app
+            .has("hidden-releases")
+            .then(|| app.shown_in("hidden-releases"));
+        (shown, hidden)
+    };
+    let (shown, hidden) = open(None, cx);
+    assert_eq!(
+        shown,
+        ["ledger", "rates", "edge-proxy", "orders-db", "search"]
+    );
+    assert_eq!(hidden, None);
+    // The releases of the other store stay visible.
+    let (shown, hidden) = open(Some("Secret"), cx);
+    assert_eq!(shown, ["rates"]);
+    let hidden = hidden.unwrap();
+    assert!(
+        hidden.starts_with("You cannot read the releases in Secrets. "),
+        "{hidden}"
+    );
+    let (shown, hidden) = open(Some("ConfigMap"), cx);
+    assert_eq!(shown, ["ledger", "edge-proxy", "orders-db", "search"]);
+    assert!(hidden.unwrap().contains("in ConfigMaps"));
+}
+
+#[gpui_kit::test]
+fn the_releases_with_one_name_are_separate(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.engine.staging.copy_release("search");
+    // The last row is the release in the ConfigMaps.
+    app.open_upgrade("https://charts.example.com");
+    let shown = [0_usize, 1, 2, 3].map(|index| app.shown_in(("release", index)));
+    assert_eq!(
+        shown,
+        [
+            "edge-proxy",
+            "orders-db",
+            "search, Secrets",
+            "search, ConfigMaps"
+        ]
+    );
+    app.click("review-upgrade");
+    app.wait(Duration::from_secs(1));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    let id = app.context("staging").id();
+    let charts = app
+        .cx
+        .update(|cx| Settings::get(cx).contexts[&id].charts.clone());
+    let keys: Vec<&str> = charts.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["configmap/shop/search"]);
+}
+
 #[gpui_kit::test]
 fn a_protected_cluster_keeps_its_releases(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
@@ -1055,6 +1346,8 @@ fn a_protected_cluster_keeps_its_releases(cx: &mut TestAppContext) {
     app.press("down");
     app.click("uninstall");
     assert!(!app.has("perform"));
+    app.click("upgrade");
+    assert!(!app.has("review-upgrade"));
 }
 
 #[gpui_kit::test]
@@ -1275,11 +1568,184 @@ fn only_one_namespace_goes_at_a_time(cx: &mut TestAppContext) {
 
 impl TestApp<'_> {
     /// Opens the dialog for the deletion of three deployments, and confirms it.
+    /// Returns the text of the dialog for new YAML.
+    fn manifest_text(&self) -> String {
+        self.shell.read_with(self.cx, |shell, cx| {
+            let dialog = shell.manifest.as_ref().and_then(|dialog| dialog.upgrade());
+            dialog.unwrap().read(cx).text(cx)
+        })
+    }
+
+    /// Clicks the offer to create the deleted objects again, and checks their names.
+    fn create_again(&mut self, deleted: &[&str], others: &[&str]) {
+        self.click("create-again");
+        let text = self.manifest_text();
+        let has = |name: &&&str| text.contains(&format!("\n  name: {name}\n"));
+        assert!(deleted.iter().all(|name| has(&name)), "{text}");
+        assert!(!others.iter().any(|name| has(&name)), "{text}");
+    }
+
     fn delete_three(&mut self) {
         let objects = ["api", "web", "cart"].map(|name| self.object("Deployment", name));
         self.run_all(ObjectCommand::Delete, &objects);
         self.click("perform");
         self.wait(Duration::from_secs(1));
+    }
+}
+
+#[gpui_kit::test]
+fn a_deleted_object_can_be_created_again(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let names = [("Secret", "api-credentials"), ("ConfigMap", "api-settings")];
+    let before = names.map(|(kind, name)| app.json(kind, name));
+    let objects = names.map(|(kind, name)| app.object(kind, name));
+    app.run_all(ObjectCommand::Delete, &objects);
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert!(
+        app.engine
+            .staging
+            .json("Secret", "api-credentials")
+            .is_none()
+    );
+
+    app.click("create-again");
+    let shown = app.manifest_text();
+    assert!(shown.contains("name: api-credentials") && shown.contains("name: api-settings"));
+    assert!(
+        !shown.contains("resourceVersion") && !shown.contains("uid"),
+        "{shown}"
+    );
+    // The text hides the values of the Secret.
+    for value in before[0]["data"].as_object().unwrap().values() {
+        assert!(!shown.contains(value.as_str().unwrap()), "{shown}");
+    }
+    // The text is the last copy, so the app does not drop it without a question.
+    app.click("cancel-manifest");
+    app.click("stay");
+    app.wait(Duration::from_secs(1));
+
+    // Nothing changes before the review.
+    assert!(
+        app.engine
+            .staging
+            .json("ConfigMap", "api-settings")
+            .is_none()
+    );
+    let owner = |name: &str| Owner {
+        api_version: "apps/v1".to_owned(),
+        kind: "ReplicaSet".to_owned(),
+        name: name.to_owned(),
+        uid: name.to_owned(),
+        is_controller: true,
+    };
+    let staging = app.engine.staging.clone();
+    staging.add_notice(Notice::LostOwner {
+        object: "api-settings".to_owned(),
+        owner: owner("old"),
+    });
+    staging.add_notice(Notice::Controlled {
+        object: "api-credentials".to_owned(),
+        owner: owner("api"),
+    });
+    staging.add_notice(Notice::UnknownOwner {
+        object: "api-credentials".to_owned(),
+        owner: owner("other"),
+        error: Error::Forbidden("replicasets is forbidden".to_owned()),
+    });
+    staging.forget_calls();
+    app.click("review-manifest");
+    app.wait(Duration::from_secs(1));
+    let notices = app.shown_in("review-notices");
+    for text in [
+        "api-settings: The owner ReplicaSet old does not exist",
+        "The ReplicaSet api can replace the deleted object itself",
+        "whether the owner ReplicaSet other exists",
+        "replicasets is forbidden",
+    ] {
+        assert!(notices.contains(text), "{notices}");
+    }
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(staging.previews(), ["create 2 objects again"]);
+    assert_eq!(app.calls(), ["create 2 objects again"]);
+    for ((kind, name), before) in names.into_iter().zip(before) {
+        assert_eq!(app.json(kind, name)["data"], before["data"], "{name}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_hidden_value_does_not_reach_the_cluster(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.open_manifest();
+    app.input("{apiVersion: v1, kind: Secret, metadata: {name: other}, data: {token: (hidden)}}");
+    app.click("review-manifest");
+    assert!(!app.has("perform"));
+    let problem = app.shown_in("manifest-problem");
+    assert!(problem.contains("a hidden value"), "{problem}");
+}
+
+#[gpui_kit::test]
+fn an_object_can_change_while_the_cluster_deletes_it(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let staging = app.engine.staging.clone();
+    staging.add_notice(Notice::Ending(app.object("ConfigMap", "api-settings")));
+    app.open_manifest();
+    app.input(EDITED);
+    app.click("review-manifest");
+    app.wait(Duration::from_secs(1));
+    let notices = app.shown_in("review-notices");
+    assert!(
+        notices.contains("already deletes the ConfigMap api-settings"),
+        "{notices}"
+    );
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert_eq!(app.calls(), ["apply 1 objects"]);
+}
+
+#[gpui_kit::test]
+fn a_renamed_key_of_a_secret_needs_its_value(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let secret = app.object("Secret", "api-credentials");
+    let before = app.json("Secret", "api-credentials");
+    let namespace = secret.namespace().unwrap().to_owned();
+    let renamed = |part: &str| {
+        format!(
+            "{{apiVersion: v1, kind: Secret, metadata: {{name: api-credentials, namespace: \
+             {namespace}}}, {part}: {{renamed: (hidden)}}}}"
+        )
+    };
+    app.show(Destination::Kind(resource("Secret")));
+    app.show_tab(secret.clone(), DetailTab::Yaml);
+    app.click("edit-yaml");
+    for part in ["data", "stringData"] {
+        app.press("cmd-a");
+        app.input(&renamed(part));
+        app.click("review-yaml");
+        assert!(!app.has("perform"));
+        let problem = app.shown_in("yaml-problem");
+        assert!(problem.contains("a hidden value"), "{problem}");
+    }
+    assert_eq!(app.json("Secret", "api-credentials"), before);
+    app.click("cancel-edit");
+    app.click("leave");
+
+    app.run(ObjectCommand::Delete, secret);
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    app.click("create-again");
+    for part in ["data", "stringData"] {
+        app.press("cmd-a");
+        app.input(&renamed(part));
+        app.click("review-manifest");
+        assert!(!app.has("perform"));
+        let problem = app.shown_in("manifest-problem");
+        assert!(problem.contains("a hidden value"), "{problem}");
     }
 }
 
@@ -1308,6 +1774,64 @@ fn another_attempt_deletes_only_the_remaining_objects(cx: &mut TestAppContext) {
     app.wait(Duration::from_secs(1));
     assert_eq!(app.calls(), ["delete deployment/web"]);
     assert!(!app.has("perform"));
+    app.create_again(&["api", "web", "cart"], &[]);
+}
+
+#[gpui_kit::test]
+fn a_canceled_deletion_offers_the_deleted_objects(cx: &mut TestAppContext) {
+    for closes_with_key in [false, true] {
+        let mut app = TestApp::new(cx);
+        app.open("staging");
+        let refused = Error::Invalid("a webhook refuses the deletion".to_owned());
+        app.engine.staging.fail("delete deployment/web", refused);
+        app.delete_three();
+        assert!(!app.has("create-again"));
+        if closes_with_key {
+            app.press("escape");
+        } else {
+            app.click("cancel-change");
+        }
+        app.wait(Duration::from_secs(1));
+        app.create_again(&["api", "cart"], &["web"]);
+    }
+}
+
+#[gpui_kit::test]
+fn a_canceled_deletion_without_effect_offers_nothing(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let refused = Error::Invalid("a webhook refuses the deletion".to_owned());
+    app.engine.staging.fail("delete deployment/web", refused);
+    app.run(ObjectCommand::Delete, app.object("Deployment", "web"));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("create-again"));
+    app.run(ObjectCommand::Delete, app.object("Deployment", "web"));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("create-again"));
+}
+
+#[gpui_kit::test]
+fn a_deletion_with_an_unknown_result_offers_its_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    let objects = ["api", "web", "cart"].map(|name| app.object("Deployment", name));
+    app.run_all(ObjectCommand::Delete, &objects);
+    let staging = &app.engine.staging;
+    staging.fail("delete deployment/web", lost_answer());
+    let down = Error::Unreachable {
+        server: "https://192.168.4.10:6443".to_owned(),
+        message: "the network is down".to_owned(),
+    };
+    staging.fail("preview delete deployment/web", down);
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    app.click("cancel-change");
+    app.wait(Duration::from_secs(1));
+    app.create_again(&["api", "web"], &["cart"]);
 }
 
 /// The error of a change whose answer never arrived.
@@ -1355,6 +1879,21 @@ fn an_object_without_an_answer_is_read_again(cx: &mut TestAppContext) {
     app.click("perform");
     app.wait(Duration::from_secs(1));
     assert_eq!(app.calls(), ["delete deployment/cart"]);
+    app.create_again(&["api", "web", "cart"], &[]);
+}
+
+#[gpui_kit::test]
+fn a_single_deletion_without_an_answer_can_be_created_again(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open("staging");
+    app.engine
+        .staging
+        .fail("delete deployment/web", lost_answer());
+    app.run(ObjectCommand::Delete, app.object("Deployment", "web"));
+    app.click("perform");
+    app.wait(Duration::from_secs(1));
+    assert!(!app.has("perform"));
+    app.create_again(&["web"], &[]);
 }
 
 #[gpui_kit::test]

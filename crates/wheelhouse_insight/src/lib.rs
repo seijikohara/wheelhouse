@@ -39,7 +39,7 @@ mod snapshot;
 mod summary;
 
 pub use age::{age, long_duration, short_duration};
-pub use command::{Command, Operation, Propagation};
+pub use command::{Command, HelmChart, HelmRelease, Operation, Propagation};
 pub use compare::{Difference, FieldPath, PathSegment, Side, compare};
 pub use diagnose::diagnose;
 pub use finding::{Evidence, Finding, LogTarget, Problem, Severity, Step};

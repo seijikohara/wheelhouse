@@ -14,8 +14,8 @@ use gpui_kit::{
 /// The identity of the messages. A new message replaces the previous one.
 struct OperationNotice;
 
-/// The time for which the button to undo an operation stays.
-const UNDO_TIME: Duration = Duration::from_secs(20);
+/// The time for which the button for the way back stays.
+const OFFER_TIME: Duration = Duration::from_secs(20);
 
 /// Informs the user about a finished operation.
 pub fn inform(title: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
@@ -42,24 +42,46 @@ pub fn offer_undo(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let undo = Rc::new(undo);
+    offer(title, ("undo", "Undo"), undo, window, cx);
+}
+
+/// Informs the user about a finished deletion.
+pub fn offer_new_creation(
+    title: impl Into<SharedString>,
+    create: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    offer(title, ("create-again", "Create again…"), create, window, cx);
+}
+
+/// Informs the user about a finished operation, and shows a button with its identity and
+/// its text.
+fn offer(
+    title: impl Into<SharedString>,
+    (id, label): (&'static str, &'static str),
+    act: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let act = Rc::new(act);
     let notice = Notification::new()
         .id::<OperationNotice>()
         .with_type(NotificationType::Success)
         .message(title)
         .action(move |_, _, cx| {
-            let undo = undo.clone();
-            Button::new("undo")
+            let act = act.clone();
+            Button::new(id)
                 .outline()
                 .small()
-                .label("Undo")
+                .label(label)
                 .on_click(cx.listener(move |notice, _, window, cx| {
                     notice.dismiss(window, cx);
-                    let undo = undo.clone();
-                    window.defer(cx, move |window, cx| undo(window, cx));
+                    let act = act.clone();
+                    window.defer(cx, move |window, cx| act(window, cx));
                 }))
         })
-        .timeout(Some(UNDO_TIME));
+        .timeout(Some(OFFER_TIME));
     window.push_notification(notice, cx);
 }
 

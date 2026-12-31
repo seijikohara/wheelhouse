@@ -64,6 +64,12 @@ impl Engine {
         self.runtime().block_on(control.limit(work))
     }
 
+    /// Runs `work` that handles a cancellation itself, and blocks the calling thread until
+    /// it ends.
+    pub fn finish<T>(&self, work: impl Future<Output = T>) -> T {
+        self.runtime().block_on(work)
+    }
+
     /// Runs `work` until it ends, or until the caller drops the session.
     pub fn session(self: &Arc<Self>, work: impl Future<Output = ()> + Send + 'static) -> Session {
         Session {

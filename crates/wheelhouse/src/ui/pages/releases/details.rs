@@ -26,9 +26,9 @@ use crate::{
     engine::Api,
     format,
     model::{
-        ClusterModel, Loaded,
+        ClusterEvent, ClusterModel, Loaded,
         proposal::{Proposal, Proposals},
-        release::{documents, health, manifest, state},
+        release::{documents, health, manifest, state, store_name},
     },
     theme::{BODY, CAPTION, TITLE, health_color, lamp},
     ui::{
@@ -268,6 +268,12 @@ impl ReleaseDetails {
         let release = &self.release;
         let health = health(release);
         let obstacle = self.obstacle(cx);
+        let content = match &self.content {
+            Loaded::Ready(content) => Some(content.clone()),
+            Loaded::Reading | Loaded::Failed(_) => None,
+        };
+        let no_values = content.is_none().then_some("The values are not readable.");
+        let upgrade_obstacle = obstacle.clone().or(no_values.map(SharedString::from));
         let place = format!("Helm release in {}", release.namespace);
         let problem = self.problem().map(|problem| {
             let text = format!("Wheelhouse does not change this release. {problem}.");
@@ -313,22 +319,39 @@ impl ReleaseDetails {
             )
             .children(problem)
             .child(
-                h_flex().pt_1p5().child(
-                    Button::new("uninstall")
-                        .outline()
-                        .small()
-                        .label("Uninstall…")
-                        .disabled(obstacle.is_some())
-                        .when_some(obstacle, Button::tooltip)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            let release = this.release.clone();
-                            this.ask(
-                                |proposals| proposals.uninstall_release(&release),
-                                window,
-                                cx,
-                            );
-                        })),
-                ),
+                h_flex()
+                    .gap_2()
+                    .pt_1p5()
+                    .child(
+                        Button::new("upgrade")
+                            .outline()
+                            .small()
+                            .label("Upgrade…")
+                            .disabled(upgrade_obstacle.is_some())
+                            .when_some(upgrade_obstacle, Button::tooltip)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(content) = &content else { return };
+                                let event =
+                                    ClusterEvent::UpgradeRelease(Box::new(content.content.clone()));
+                                this.model.update(cx, |_, cx| cx.emit(event));
+                            })),
+                    )
+                    .child(
+                        Button::new("uninstall")
+                            .outline()
+                            .small()
+                            .label("Uninstall…")
+                            .disabled(obstacle.is_some())
+                            .when_some(obstacle, Button::tooltip)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let release = this.release.clone();
+                                this.ask(
+                                    |proposals| proposals.uninstall_release(&release),
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    ),
             )
     }
 
@@ -369,6 +392,7 @@ impl ReleaseDetails {
         }
         rows.push(("Revision", release.revision.to_string().into()));
         rows.extend(updated.map(|text| ("Updated", text.into())));
+        rows.push(("Stored in", store_name(release.store).into()));
         if !release.description.is_empty() {
             rows.push(("Last change", release.description.clone().into()));
         }
@@ -559,6 +583,7 @@ impl Render for ReleaseDetails {
         let content = self.render_content(cx);
         v_flex()
             .id("release-details")
+            .test_support()
             .size_full()
             .bg(cx.theme().background)
             .child(self.render_header(cx))

@@ -12,6 +12,7 @@ use tokio::time::sleep;
 use crate::{
     Change, Control, Error, ReviewedChange,
     changes::perform,
+    check::{Check, check_all},
     connection::Connection,
     object::Object,
     request::Call,
@@ -87,19 +88,40 @@ pub struct DrainProgress {
 pub struct RemainingPod {
     /// The pod.
     pub pod: ObjectRef,
-    /// The disruption budget that forbids the eviction at the moment. `None` means
-    /// that the pod ends.
-    pub blocked_by: Option<String>,
+    /// The answer of the API server that delays the eviction, such as the one about a
+    /// disruption budget. `None` means that the pod ends.
+    pub wait_reason: Option<String>,
 }
 
 /// Reads a node and the pods that a drain deletes.
 pub(crate) async fn plan(connection: &Connection, node: &str) -> Result<DrainPlan, Error> {
     let node = ObjectRef::new(ResourceType::nodes(), None, node);
     let node = connection.object(&node).await?;
-    Ok(DrainPlan {
-        pods: pods_to_drain(connection, node.name()).await?,
-        node,
+    let pods = pods_to_drain(connection, node.name()).await?;
+    Ok(DrainPlan { pods, node })
+}
+
+/// Checks the eviction of each pod of a plan.
+pub(crate) async fn check_evictions(connection: &Connection, plan: &DrainPlan) -> Vec<Check> {
+    check_all(&plan.pods, async |pod| {
+        check_eviction(connection, pod).await
     })
+    .await
+}
+
+/// Checks the permission, the disruption budgets, and the admission of an eviction.
+async fn check_eviction(connection: &Connection, pod: &DrainPod) -> Check {
+    let eviction = eviction(pod, &DrainOptions::default());
+    let call = Call::post(pod.pod.subresource("eviction"), &eviction).dry_run(true);
+    match connection.value(&call).await {
+        // The drain has nothing to do for a pod that disappeared.
+        Err(Error::NotFound(_) | Error::Conflict { .. }) => Check::Accepted,
+        // The status of a disruption budget also means that the API server is busy.
+        Err(error @ Error::Rejected { code, .. }) if code == TOO_MANY_REQUESTS => {
+            Check::Refused(error)
+        }
+        result => Check::of(result),
+    }
 }
 
 async fn pods_to_drain(connection: &Connection, node: &str) -> Result<Vec<DrainPod>, Error> {
@@ -351,7 +373,7 @@ impl Waiting {
     fn progress(&self) -> RemainingPod {
         RemainingPod {
             pod: self.pod.pod.clone(),
-            blocked_by: match &self.state {
+            wait_reason: match &self.state {
                 Eviction::Blocked { reason, .. } => Some(reason.clone()),
                 _ => None,
             },
@@ -451,10 +473,10 @@ mod tests {
         })
     }
 
-    fn remaining(blocked_by: Option<&str>) -> Vec<RemainingPod> {
+    fn remaining(wait_reason: Option<&str>) -> Vec<RemainingPod> {
         vec![RemainingPod {
             pod: ObjectRef::new(ResourceType::pods(), Some("shop"), "web"),
-            blocked_by: blocked_by.map(str::to_owned),
+            wait_reason: wait_reason.map(str::to_owned),
         }]
     }
 
@@ -486,6 +508,49 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_shows_the_evictions_that_the_cluster_refuses() {
+        let codes = [("web", 429), ("db", 403), ("gone", 404), ("api", 201)];
+        let server = FakeServer::start(move |request, answer| {
+            if request.path == "/api/v1/nodes/node-a" {
+                let metadata = json!({"name": "node-a"});
+                let node = json!({"apiVersion": "v1", "kind": "Node", "metadata": metadata});
+                return answer.json(200, &node);
+            }
+            if request.method == "GET" {
+                let pods = codes.map(|(name, _)| {
+                    json!({"metadata": {"name": name, "namespace": "shop", "uid": name},
+                           "status": {"phase": "Running"}})
+                });
+                let list = json!({"apiVersion": "v1", "kind": "PodList",
+                                  "metadata": {"resourceVersion": "1"}, "items": pods});
+                return answer.json(200, &list);
+            }
+            assert_eq!(request.query, "dryRun=All");
+            let name = request.path.split('/').nth(6).unwrap();
+            let (_, code) = codes.iter().find(|(pod, _)| *pod == name).unwrap();
+            answer.json(*code, &json!({"kind": "Status", "message": "the reason"}));
+        });
+        let cluster = server.connect();
+        // The protection allows a question.
+        cluster.set_protected(true);
+        let control = Control::default();
+        let plan = cluster.pods_to_drain("node-a", &control).unwrap();
+        let reason = "the reason".to_owned();
+        assert_eq!(
+            cluster.check_evictions(&plan, &control).unwrap(),
+            [
+                Check::Refused(Error::Rejected {
+                    code: 429,
+                    message: reason.clone()
+                }),
+                Check::Refused(Error::Forbidden(reason)),
+                Check::Accepted,
+                Check::Accepted,
+            ]
+        );
+    }
+
+    #[test]
     fn a_long_outage_ends_a_drain() {
         let interruption = || Error::Unreachable {
             server: "a".to_owned(),
@@ -505,10 +570,10 @@ mod tests {
 
     #[test]
     fn a_stopped_drain_names_the_state_of_the_node() {
-        let stopped = |blocked_by, error| {
+        let stopped = |wait_reason, error| {
             Err(Error::DrainStopped {
                 node: "node-a".to_owned(),
-                remaining: remaining(blocked_by),
+                remaining: remaining(wait_reason),
                 error: Box::new(error),
             })
         };

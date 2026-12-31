@@ -3,6 +3,7 @@ use serde_json::json;
 use super::*;
 use crate::{
     Action, Amounts, Change, Content, Error, Namespaces, NodeUsage, Object, PodUsage, Query,
+    ReleaseStore, ReleaseUpgrade, Releases,
     testing::{log_messages, write_context},
 };
 
@@ -163,16 +164,11 @@ fn compares_the_usage_with_the_settings() {
     assert!(usage.used.is_some());
 }
 
-#[test]
-#[ignore = "needs a disposable cluster"]
-fn reads_and_changes_helm_releases() {
-    let test = TestCluster::new("helm");
+/// Creates a chart with one config map, and returns its folder.
+fn write_chart(test: &TestCluster) -> String {
     let chart = test.folder.path().join("chart");
     fs::create_dir_all(chart.join("templates")).unwrap();
-    let write = |name: &str, text: &str| {
-        let mut file = fs::File::create(chart.join(name)).unwrap();
-        file.write_all(text.as_bytes()).unwrap();
-    };
+    let write = |name: &str, text: &str| fs::write(chart.join(name), text).unwrap();
     write(
         "Chart.yaml",
         "apiVersion: v2\nname: shop\nversion: 1.2.3\nappVersion: '4.5'\n",
@@ -184,18 +180,121 @@ fn reads_and_changes_helm_releases() {
         "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: settings}\n\
          data: {replicas: \"{{ .Values.replicas }}\"}\n",
     );
-    let helm = |arguments: &[&str]| {
-        let output = Command::new(test.tools.join("helm"))
-            .args(arguments)
-            .args(["--namespace", &test.namespace, "--kubeconfig"])
-            .arg(&test.context.source.paths()[0])
-            .env("HOME", test.folder.path())
-            .env_remove("KUBECONFIG")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-    };
-    let chart_path = chart.to_str().unwrap();
+    chart.to_str().unwrap().to_owned()
+}
+
+/// Runs `helm` as a user does in a terminal.
+fn run_helm(test: &TestCluster, store: ReleaseStore, arguments: &[&str]) {
+    let output = Command::new(test.tools.join("helm"))
+        .args(arguments)
+        .args(["--namespace", &test.namespace, "--kubeconfig"])
+        .arg(&test.context.source.paths()[0])
+        .env("HOME", test.folder.path())
+        .env("HELM_DRIVER", store.driver())
+        .env_remove("KUBECONFIG")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn changes_a_release_in_config_maps() {
+    let test = TestCluster::new("helm-config-maps");
+    let chart = write_chart(&test);
+    let helm = |arguments: &[&str]| run_helm(&test, ReleaseStore::ConfigMaps, arguments);
+    helm(&["install", "demo", &chart, "--set", "replicas=2"]);
+    helm(&["upgrade", "demo", &chart, "--set", "replicas=3"]);
+
+    let (cluster, control) = (test.connect(), Control::default());
+    let namespaces = Namespaces::Some(vec![test.namespace.clone()]);
+    let releases = || cluster.releases(&namespaces, &control).unwrap().releases;
+    let release = &releases()[0];
+    assert_eq!(release.store, ReleaseStore::ConfigMaps);
+    assert_eq!((release.revision, &*release.status), (2, "deployed"));
+    let history = cluster.release_history(release, &control).unwrap();
+    let content = cluster.release_content(&history[1], &control).unwrap();
+    assert_eq!(content.values, "replicas: 2\n");
+    cluster
+        .roll_back_release(&history[1], None, &control)
+        .unwrap();
+    let settings = test.get("configmap/settings");
+    assert_eq!(settings["data"]["replicas"], "2");
+    cluster
+        .uninstall_release(&releases()[0], None, &control)
+        .unwrap();
+    assert_eq!(releases(), []);
+    assert!(test.try_kubectl(&["get", "configmap", "settings"]).is_err());
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn an_upgrade_changes_the_values_and_the_version() {
+    for store in [ReleaseStore::Secrets, ReleaseStore::ConfigMaps] {
+        let test = TestCluster::new(&format!("helm-upgrade-{}", store.driver()));
+        let chart = write_chart(&test);
+        run_helm(&test, store, &["install", "demo", &chart, "--set", "a=1"]);
+        let (cluster, control) = (test.connect(), Control::default());
+        let namespaces = Namespaces::Some(vec![test.namespace.clone()]);
+        let release = || {
+            let releases = cluster.releases(&namespaces, &control).unwrap().releases;
+            releases.into_iter().next().unwrap()
+        };
+        let metadata = "apiVersion: v2\nname: shop\nversion: 1.3.0\n";
+        fs::write(test.folder.path().join("chart/Chart.yaml"), metadata).unwrap();
+        fs::write(
+            test.folder.path().join("chart/templates/hook.yaml"),
+            "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: before\n  \
+             annotations: {helm.sh/hook: pre-upgrade}\n",
+        )
+        .unwrap();
+        let mut upgrade = ReleaseUpgrade {
+            release: release(),
+            location: chart.parse().unwrap(),
+            version: None,
+            values: "replicas: 5\n".to_owned(),
+        };
+        let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
+        assert_eq!(reviewed.before.release, upgrade.release);
+        assert_eq!(reviewed.before.values, "a: 1\n");
+        assert_eq!(reviewed.after.values, "replicas: 5\n");
+        assert_eq!(reviewed.after.release.chart_version, "1.3.0");
+        assert!(reviewed.after.manifest.contains("replicas: \"5\""));
+        assert!(!reviewed.after.manifest.contains("before"));
+        assert_eq!(reviewed.hooks, ["ConfigMap/before"]);
+        // The review did not change the release.
+        assert_eq!(release(), upgrade.release);
+        cluster.upgrade_release(&reviewed, None, &control).unwrap();
+        let settings = test.get("configmap/settings");
+        assert_eq!(settings["data"]["replicas"], "5");
+        let present = release();
+        assert_eq!((present.revision, present.store), (2, store));
+        let content = cluster.release_content(&present, &control).unwrap();
+        // The earlier values do not stay.
+        assert_eq!(content.values, "replicas: 5\n");
+        assert_eq!(content.manifest, reviewed.after.manifest);
+
+        // The review belongs to the revision 1.
+        let error = cluster.upgrade_release(&reviewed, None, &control);
+        assert!(matches!(error, Err(Error::Outdated(_))), "{error:?}");
+        // Empty values select the defaults of the chart.
+        upgrade.values = String::new();
+        let reviewed = cluster.preview_upgrade(&upgrade, &control).unwrap();
+        assert_eq!(reviewed.before.release, present);
+        assert!(reviewed.after.manifest.contains("replicas: \"1\""));
+        upgrade.values = "a: [".to_owned();
+        let error = cluster.preview_upgrade(&upgrade, &control);
+        assert!(matches!(error, Err(Error::Command { .. })), "{error:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs a disposable cluster"]
+fn reads_and_changes_helm_releases() {
+    let test = TestCluster::new("helm");
+    let chart = write_chart(&test);
+    let helm = |arguments: &[&str]| run_helm(&test, ReleaseStore::Secrets, arguments);
+    let chart_path = &*chart;
     helm(&["install", "demo", chart_path, "--set", "replicas=2"]);
     helm(&[
         "upgrade",
@@ -218,7 +317,7 @@ fn reads_and_changes_helm_releases() {
     let cluster = test.connect();
     let control = Control::default();
     let namespaces = Namespaces::Some(vec![test.namespace.clone()]);
-    let releases = cluster.releases(&namespaces, &control).unwrap();
+    let releases = cluster.releases(&namespaces, &control).unwrap().releases;
     assert_eq!(releases.len(), 1);
     let release = &releases[0];
     assert_eq!((release.revision, &*release.status), (2, "deployed"));
@@ -243,21 +342,31 @@ fn reads_and_changes_helm_releases() {
     let settings = || test.get("configmap/settings")["data"]["replicas"].clone();
     cluster.set_protected(true);
     let protected = Err(Error::Protected(test.context.name.clone()));
-    assert_eq!(cluster.roll_back_release(&history[1], &control), protected);
-    assert_eq!(cluster.uninstall_release(release, &control), protected);
+    assert_eq!(
+        cluster.roll_back_release(&history[1], None, &control),
+        protected
+    );
+    assert_eq!(
+        cluster.uninstall_release(release, None, &control),
+        protected
+    );
     assert_eq!(settings(), "3");
     cluster.set_protected(false);
-    cluster.roll_back_release(&history[1], &control).unwrap();
+    cluster
+        .roll_back_release(&history[1], None, &control)
+        .unwrap();
     assert_eq!(settings(), "2");
     let missing = crate::Release {
         revision: 99,
         ..release.clone()
     };
-    let error = cluster.roll_back_release(&missing, &control).unwrap_err();
+    let error = cluster
+        .roll_back_release(&missing, None, &control)
+        .unwrap_err();
     assert!(matches!(&error, Error::Outdated(_)), "{error}");
 
     // Somebody installs the release again after the review.
-    let old = &cluster.releases(&namespaces, &control).unwrap()[0];
+    let old = &cluster.releases(&namespaces, &control).unwrap().releases[0];
     helm(&["uninstall", "demo"]);
     for replicas in ["replicas=5", "replicas=6", "replicas=7"] {
         helm(&[
@@ -270,8 +379,8 @@ fn reads_and_changes_helm_releases() {
         ]);
     }
     for error in [
-        cluster.roll_back_release(&history[1], &control),
-        cluster.uninstall_release(old, &control),
+        cluster.roll_back_release(&history[1], None, &control),
+        cluster.uninstall_release(old, None, &control),
     ] {
         assert!(matches!(&error, Err(Error::Outdated(_))), "{error:?}");
     }
@@ -286,7 +395,7 @@ fn reads_and_changes_helm_releases() {
          data: {{release: {}}}\n",
         secret["data"]["release"].as_str().unwrap()
     ));
-    let releases = cluster.releases(&namespaces, &control).unwrap();
+    let releases = cluster.releases(&namespaces, &control).unwrap().releases;
     let states = releases
         .iter()
         .map(|release| (&*release.name, &*release.status));
@@ -296,13 +405,18 @@ fn reads_and_changes_helm_releases() {
     );
     let forged = &releases[1];
     for error in [
-        cluster.uninstall_release(forged, &control),
+        cluster.uninstall_release(forged, None, &control),
         cluster.release_content(forged, &control).map(|_| ()),
     ] {
         assert!(matches!(&error, Err(Error::NotPossible(_))), "{error:?}");
     }
     test.kubectl(&["delete", "secret", "sh.helm.release.v1.forged.v1"]);
-    cluster.uninstall_release(&releases[0], &control).unwrap();
-    assert_eq!(cluster.releases(&namespaces, &control), Ok(Vec::new()));
+    cluster
+        .uninstall_release(&releases[0], None, &control)
+        .unwrap();
+    assert_eq!(
+        cluster.releases(&namespaces, &control),
+        Ok(Releases::default())
+    );
     assert!(test.try_kubectl(&["get", "configmap", "settings"]).is_err());
 }

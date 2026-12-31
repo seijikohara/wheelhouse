@@ -1,6 +1,6 @@
 //! The Helm releases in words and as texts.
 
-use wheelhouse_core::{Error, Object, Release, ReleaseContent};
+use wheelhouse_core::{Error, Object, Release, ReleaseContent, ReleaseStore};
 use wheelhouse_insight::Health;
 
 use super::{
@@ -27,6 +27,14 @@ pub fn state(release: &Release) -> String {
     match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),
         None => "Unknown".to_owned(),
+    }
+}
+
+/// Returns the type of the objects that contain a release.
+pub fn store_name(store: ReleaseStore) -> &'static str {
+    match store {
+        ReleaseStore::Secrets => "Secrets",
+        ReleaseStore::ConfigMaps => "ConfigMaps",
     }
 }
 
@@ -95,6 +103,7 @@ mod tests {
                 app_version: None,
                 description: String::new(),
                 updated_at: None,
+                store: ReleaseStore::default(),
                 uid: String::new(),
                 problem: None,
             },

@@ -5,7 +5,7 @@ use std::{
     ffi::{OsStr, OsString},
     io::Read,
     os::unix::process::CommandExt as _,
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
@@ -53,14 +53,17 @@ impl ShellEnvironment {
         }
     }
 
-    /// Finds a program in the search path. A name with a slash is a path.
+    /// Finds a program in the search path. A name with a slash is a path. The result is a
+    /// full path, because the program can have another working folder.
     pub(crate) fn find(&self, program: &str) -> Option<PathBuf> {
-        if program.contains('/') {
-            return Some(PathBuf::from(program)).filter(|program| program.is_file());
-        }
-        env::split_paths(&self.search_path)
-            .map(|folder| folder.join(program))
-            .find(|program| Path::is_file(program))
+        let found = if program.contains('/') {
+            Some(PathBuf::from(program)).filter(|program| program.is_file())
+        } else {
+            env::split_paths(&self.search_path)
+                .map(|folder| folder.join(program))
+                .find(|program| Path::is_file(program))
+        };
+        path::absolute(found?).ok()
     }
 }
 
