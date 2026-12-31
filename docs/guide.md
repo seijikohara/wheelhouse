@@ -98,11 +98,12 @@ Wheelhouse uses the `id-token` of the user, and requests another token with the 
 
 The identity provider can fail to answer:
 
-- **Time limit:** The identity provider must answer within 30 seconds. Otherwise, Wheelhouse does not send your request to the cluster, and the message names the provider.
+- **Time limit:** The identity provider must answer within 30 seconds.
 - **Busy provider:** The identity provider can refuse a request for some time, with the HTTP status 429. Your sign-in stays valid.
 - **Internal error of the provider:** The identity provider can answer with an HTTP status from 500 to 599. Your sign-in stays valid.
 - **Requested pause:** If the provider requests a pause, the message shows the length of the pause.
 - **Present token:** If the present token is valid, Wheelhouse uses the token until its end.
+- **No valid token:** Wheelhouse does not send your request to the cluster, and the message names the provider.
 - **Pause after a failure:** Wheelhouse waits before the next attempt. The first pause lasts 5 seconds, and the pauses grow up to 5 minutes.
 - **End of the pauses:** A successful request, new settings in the kubeconfig file, or **File** > **Reconnect** ends the pauses.
 
