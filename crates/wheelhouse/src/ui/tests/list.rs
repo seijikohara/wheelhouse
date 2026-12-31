@@ -598,3 +598,40 @@ fn all_keys_continue_at_the_position_of_a_removed_object(cx: &mut TestAppContext
     app.press("shift-down");
     assert_eq!(app.selected_names(), ["h", "j"]);
 }
+
+#[gpui_kit::test]
+fn an_update_without_a_selection_reads_no_keys(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    let list = app.list();
+    let reads = |update: Update<Row>, app: &mut TestApp<'_>| {
+        app.cx.update(|cx| {
+            let before = list.read(cx).key_reads(cx);
+            list.update(cx, |list, cx| {
+                list.apply(update, cx);
+                // The drawing of the rows also reads keys, so the list changes without a drawing.
+                list.take_updates(cx);
+            });
+            list.read(cx).key_reads(cx) - before
+        })
+    };
+    // The table uses the keys only after the first selection.
+    app.click_with(1, Modifiers::none());
+    assert!(reads(removal(&[]), &mut app) > 0);
+    app.remove_config_map("d");
+    assert!(app.selected_names().is_empty());
+    assert_eq!(reads(removal(&["b"]), &mut app), 0);
+    assert_eq!(app.shown_names(), ["f"]);
+}
+
+#[gpui_kit::test]
+fn a_click_on_an_object_that_disappears_selects_no_new_object(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.open_config_maps();
+    app.click_before_drawing(&["d"], 1, MouseButton::Left);
+    assert_eq!(app.shown_details().as_deref(), Some("d"));
+    assert!(app.selected_names().is_empty());
+    app.add_config_map("d");
+    assert_eq!(app.shown_names(), ["b", "d", "f"]);
+    assert!(app.selected_names().is_empty());
+}

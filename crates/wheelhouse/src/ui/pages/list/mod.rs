@@ -332,6 +332,13 @@ impl ListPage {
         self.entries = entries;
     }
 
+    /// Gives the table the updates since the previous drawing.
+    pub fn take_updates(&mut self, cx: &mut Context<Self>) {
+        if self.is_stale {
+            self.arrange(cx);
+        }
+    }
+
     /// Gives the table the latest rows after the search, the state, and the order.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let is_update = mem::take(&mut self.is_stale);
@@ -379,6 +386,10 @@ impl ListPage {
         earlier: &[Entry],
         cx: &mut Context<Self>,
     ) {
+        // The table reads the keys of all rows to find the selected ones.
+        if self.selected_count == 0 {
+            return;
+        }
         let selected = self.table.read(cx).selected_rows(cx);
         if selected.len() < self.selected_count {
             if selected.is_empty() {
@@ -443,6 +454,12 @@ impl ListPage {
         self.shown[row].row.clone()
     }
 
+    /// Returns how often the table read the key of a row.
+    #[cfg(test)]
+    pub fn key_reads(&self, cx: &App) -> usize {
+        self.table.read(cx).delegate().key_reads.get()
+    }
+
     /// Returns the row with the open menu.
     #[cfg(test)]
     pub fn marked_row(&self, cx: &App) -> Option<usize> {
@@ -467,9 +484,7 @@ impl ListPage {
     /// Selects one object, and scrolls to it. The list does not tell the window.
     pub fn select(&mut self, key: &ObjectKey, cx: &mut Context<Self>) {
         // The object can be a part of an update that the table does not have yet.
-        if self.is_stale {
-            self.arrange(cx);
-        }
+        self.take_updates(cx);
         self.gap = None;
         let row = self.shown.iter().position(|entry| entry.row.key == *key);
         self.change_quietly(
@@ -797,9 +812,7 @@ impl ListPage {
 impl Render for ListPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The table draws after the page, so the screen and the table get the same rows.
-        if self.is_stale {
-            self.arrange(cx);
-        }
+        self.take_updates(cx);
         let interruption = match self.rows.state() {
             WatchState::Interrupted(error) if !self.entries.is_empty() => Some(error.clone()),
             _ => None,

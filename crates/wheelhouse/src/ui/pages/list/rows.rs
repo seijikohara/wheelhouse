@@ -52,6 +52,9 @@ pub(super) struct Rows {
     pub changed_at: HashMap<ObjectKey, Instant>,
     /// The selected objects. The table cannot tell them while it creates a menu.
     pub selected: Vec<ObjectRef>,
+    /// How often the table read the key of a row.
+    #[cfg(test)]
+    pub key_reads: std::cell::Cell<usize>,
 }
 
 impl Rows {
@@ -65,6 +68,8 @@ impl Rows {
             text_size: window.rem_size(),
             changed_at: HashMap::new(),
             selected: Vec::new(),
+            #[cfg(test)]
+            key_reads: std::cell::Cell::default(),
         }
     }
 }
@@ -183,6 +188,8 @@ impl TableDelegate for Rows {
 
     /// Returns the namespace and the name. The list contains only one type.
     fn row_key(&self, row: usize, _: &App) -> Option<SelectionKey> {
+        #[cfg(test)]
+        self.key_reads.update(|count| count + 1);
         Some(self.shown.get(row)?.id.clone().into())
     }
 }
