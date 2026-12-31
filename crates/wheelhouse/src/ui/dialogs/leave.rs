@@ -14,7 +14,10 @@ use gpui_kit::{
     px,
 };
 
-use crate::{model::proposal::HelmChange, ui::elements::paragraph};
+use crate::{
+    model::proposal::HelmChange,
+    ui::{elements::paragraph, held_keys},
+};
 
 const WIDTH: f32 = 440.;
 
@@ -153,7 +156,7 @@ impl Question {
                 .footer(
                     DialogFooter::new()
                         .child(
-                            Button::new("stay")
+                            held_keys::ignore_in_button(Button::new("stay"))
                                 .outline()
                                 .label(stay)
                                 .track_focus(&first)
@@ -162,12 +165,15 @@ impl Question {
                                     on_stay(window, cx);
                                 }),
                         )
-                        .child(Button::new("leave").danger().label(leave).on_click(
-                            move |_, window, cx| {
-                                window.close_dialog(cx);
-                                on_leave(window, cx);
-                            },
-                        )),
+                        .child(
+                            held_keys::ignore_in_button(Button::new("leave"))
+                                .danger()
+                                .label(leave)
+                                .on_click(move |_, window, cx| {
+                                    window.close_dialog(cx);
+                                    on_leave(window, cx);
+                                }),
+                        ),
                 )
         });
         // The dialog takes the focus when it appears for the first time.

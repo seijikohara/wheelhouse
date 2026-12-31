@@ -216,6 +216,9 @@ mod tests {
                         );
                     }
                 }
+                // The sidebar of GPUI Kit shows the names of its groups with less opacity.
+                let heading = composite(theme.sidebar_foreground.opacity(0.7), theme.sidebar);
+                assert!(contrast(heading, theme.sidebar) >= TEXT, "{appearance:?}");
                 // An alert shows its text on a light tint of the same color.
                 for text in [theme.warning, theme.danger] {
                     let tint = composite(text.opacity(0.09), theme.background);

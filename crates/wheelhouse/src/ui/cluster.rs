@@ -294,6 +294,9 @@ impl ClusterView {
 
     /// Shows a place of the cluster. Asks first if the user would lose changed YAML.
     pub fn show(&mut self, destination: Destination, window: &mut Window, cx: &mut Context<Self>) {
+        let keeps_focus = self
+            .sidebar
+            .update(cx, |sidebar, _| sidebar.take_keeps_focus());
         if self.discards_changes(&destination, cx) {
             self.ask_to_discard(
                 move |this, window, cx| this.show(destination.clone(), window, cx),
@@ -345,7 +348,9 @@ impl ClusterView {
                 .update(cx, |sidebar, cx| sidebar.set_place(place, cx));
             self.open_place(window, cx);
         }
-        self.focus_page(window, cx);
+        if !keeps_focus {
+            self.focus_page(window, cx);
+        }
         cx.notify();
     }
 

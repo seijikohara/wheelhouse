@@ -1,24 +1,25 @@
 //! The types of the visible cluster.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    App, ClickEvent, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex,
-        menu::{ContextMenuExt as _, PopupMenuItem},
+        ActiveTheme as _, Collapsible, Icon, Sizable as _,
+        button::{Button, ButtonVariants as _},
+        menu::PopupMenuItem,
+        sidebar::{self as kit, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem},
         tooltip::Tooltip,
-        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, transparent_black,
 };
 use wheelhouse_core::{ResourceType, Section};
 
-use super::elements::{caption, quiet_icon, scroll_area};
+use super::elements::{caption, count_tag, quiet_icon};
 use crate::{
     assets::IconName,
     format,
@@ -27,12 +28,11 @@ use crate::{
         kinds::{plural, section_name},
     },
     settings::Settings,
-    theme::{BODY, CAPTION, lamp},
+    theme::{BODY, lamp},
 };
 
 /// The width of the sidebar.
 pub const WIDTH: Pixels = px(220.);
-const ROW_HEIGHT: f32 = 28.;
 const SECTIONS: [Section; 7] = [
     Section::Workloads,
     Section::Network,
@@ -53,20 +53,89 @@ pub enum Place {
     Comparison,
 }
 
+/// The handler of a heading.
+type Toggle = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A part of the sidebar.
+#[derive(Clone)]
+enum Part {
+    /// The pages that belong to no section.
+    Pages(Box<SidebarMenu>),
+    Section(Heading, SidebarGroup<SidebarMenu>),
+}
+
+/// The first line of a section. A click opens or closes the section.
+#[derive(Clone)]
+struct Heading {
+    key: String,
+    label: SharedString,
+    is_open: bool,
+    toggle: Toggle,
+}
+
+impl Collapsible for Part {
+    fn is_collapsed(&self) -> bool {
+        match self {
+            Self::Pages(menu) => menu.is_collapsed(),
+            Self::Section(_, group) => group.is_collapsed(),
+        }
+    }
+
+    fn collapsed(self, collapsed: bool) -> Self {
+        match self {
+            Self::Pages(menu) => Self::Pages(Box::new(menu.collapsed(collapsed))),
+            Self::Section(heading, group) => Self::Section(heading, group.collapsed(collapsed)),
+        }
+    }
+}
+
+impl SidebarItem for Part {
+    fn render(
+        self,
+        _: impl Into<ElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        // The position of a section changes when another one opens, so the names identify
+        // the parts.
+        let (heading, group) = match self {
+            Self::Pages(menu) => return menu.render("pages", window, cx).into_any_element(),
+            Self::Section(heading, group) => (heading, group),
+        };
+        let id = SharedString::from(format!("group-{}", heading.key));
+        let toggle = heading.toggle;
+        // The component `SidebarGroup` cannot close. The button behind its label covers the
+        // complete line, so a click on the label also closes the section.
+        let button = Button::new(SharedString::from(format!("section-{}", heading.key)))
+            .ghost()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h_8()
+            .aria_expanded(heading.is_open)
+            .accessibility_label(heading.label)
+            .on_click(move |event, window, cx| toggle(event, window, cx));
+        div()
+            .relative()
+            .child(button)
+            .child(group.render(id, window, cx))
+            .into_any_element()
+    }
+}
+
 pub struct Sidebar {
     model: Entity<ClusterModel>,
     place: Place,
     /// The sections and the API groups that the user changed from their first state.
     toggled: BTreeMap<String, bool>,
-    focus: FocusHandle,
-    scroll: ScrollHandle,
+    /// The page that the user selected in the sidebar, until the window shows it.
+    selected: Option<Place>,
+    /// Whether the user selected the page with a key, so the sidebar keeps the focus.
+    keeps_focus: bool,
+    /// The number of the pages that the window showed without the sidebar.
+    visits: usize,
     _refresh: Subscription,
-}
-
-impl Focusable for Sidebar {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
 }
 
 impl Sidebar {
@@ -76,15 +145,24 @@ impl Sidebar {
             model,
             place: Place::default(),
             toggled: BTreeMap::new(),
-            focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
+            selected: None,
+            keeps_focus: false,
+            visits: 0,
         }
     }
 
     /// Marks the page that the window shows.
     pub fn set_place(&mut self, place: Place, cx: &mut Context<Self>) {
+        if self.selected.take().as_ref() != Some(&place) {
+            self.visits += 1;
+        }
         self.place = place;
         cx.notify();
+    }
+
+    /// Returns whether the sidebar keeps the focus after the present change of the page.
+    pub fn take_keeps_focus(&mut self) -> bool {
+        std::mem::take(&mut self.keeps_focus)
     }
 
     fn is_open(&self, key: &str) -> bool {
@@ -93,174 +171,159 @@ impl Sidebar {
         self.toggled.get(key).copied().unwrap_or(is_open)
     }
 
-    fn row(
+    /// Returns an item that shows a page.
+    fn item(
         &self,
-        id: impl Into<gpui_kit::ElementId>,
+        id: impl Into<SharedString>,
         label: impl Into<SharedString>,
-        is_selected: bool,
-        cx: &App,
-    ) -> gpui_kit::Stateful<gpui_kit::Div> {
-        let theme = cx.theme();
-        let label = label.into();
-        let hover = theme.sidebar_accent.opacity(0.5);
-        h_flex()
-            .id(id)
-            .role(Role::Button)
-            .aria_label(label.clone())
-            .aria_selected(is_selected)
-            .focusable()
-            .tab_stop(true)
-            .h(px(ROW_HEIGHT))
-            .mx_2()
-            .px_2()
-            .gap_2()
-            .rounded(theme.radius)
+        place: Place,
+        cx: &Context<Self>,
+    ) -> SidebarMenuItem {
+        SidebarMenuItem::new(label)
+            .id(id.into())
+            .active(self.place == place)
             .text_size(BODY)
-            .hover(|this| this.bg(hover))
-            .focus_visible(|this| this.bg(hover))
-            .when(is_selected, |this| {
-                this.bg(theme.sidebar_accent).font_medium()
-            })
+            // The item clips the ring of the focus around its edge. The border shows the
+            // focus inside the edge.
+            .border_1()
+            .border_color(transparent_black())
+            .on_click(cx.listener(move |this, event, _, cx| {
+                this.selected = Some(place.clone());
+                this.keeps_focus = matches!(event, ClickEvent::Keyboard(_));
+                let destination = match place.clone() {
+                    Place::Attention => Destination::Attention,
+                    Place::Kind(resource) => Destination::Kind(resource),
+                    Place::Releases => Destination::Releases,
+                    Place::Comparison => Destination::Comparison(None),
+                };
+                this.model
+                    .update(cx, |model, cx| model.show(destination, cx));
+            }))
     }
 
-    fn go(&self, destination: Destination, cx: &mut Context<Self>) {
-        self.model
-            .update(cx, |model, cx| model.show(destination, cx));
-    }
-
-    fn render_attention(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Returns the pages that belong to no type, and the types that the user keeps at the top.
+    fn pages(&self, cx: &Context<Self>) -> SidebarMenu {
         let count = self.model.read(cx).insight().findings().count();
-        let is_selected = self.place == Place::Attention;
-        self.row("attention", "Needs attention", is_selected, cx)
-            .child(
-                Icon::new(IconName::TriangleAlert)
-                    .small()
-                    .text_color(if count > 0 {
-                        lamp(cx)
-                    } else {
-                        cx.theme().muted_foreground
-                    }),
-            )
-            .child(div().flex_1().child("Needs attention"))
-            .when(count > 0, |this| {
-                this.child(
-                    div()
-                        .px_1p5()
-                        .rounded_sm()
-                        .bg(lamp(cx).opacity(0.22))
-                        .text_size(CAPTION)
-                        .child(format::digits(count)),
-                )
-            })
-            .on_click(cx.listener(|this, _, _, cx| this.go(Destination::Attention, cx)))
+        let title = "Needs attention";
+        let icon = Icon::new(IconName::TriangleAlert);
+        let muted = cx.theme().muted_foreground;
+        let attention = self.item("attention", title, Place::Attention, cx);
+        let attention = if count > 0 {
+            attention
+                .icon(icon.small().text_color(lamp(cx)))
+                .accessibility_label(format!("{title}, {}", format::count(count, "problem")))
+                .suffix(move |_, cx| count_tag(count, cx))
+        } else {
+            attention.icon(icon.small().text_color(muted))
+        };
+        let releases = self
+            .item("releases", "Helm releases", Place::Releases, cx)
+            .icon(quiet_icon(IconName::Package, cx));
+        let comparison = self
+            .item("comparison", "Compare", Place::Comparison, cx)
+            .icon(quiet_icon(IconName::Columns2, cx));
+        let pinned = Settings::get(cx).pinned.iter().filter_map(|key| {
+            let (group, kind) = key.split_once('/')?;
+            let model = self.model.read(cx);
+            let resource = &model.resource(&KindId::new(group, kind))?.resource;
+            Some(self.kind("pinned", resource, cx))
+        });
+        SidebarMenu::new()
+            .gap_px()
+            .children([attention, releases, comparison])
+            .children(pinned)
     }
 
-    fn render_kind(
+    fn kind(
         &self,
         prefix: &'static str,
         resource: &ResourceType,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        cx: &Context<Self>,
+    ) -> SidebarMenuItem {
         let id = KindId::of(resource);
         let model = self.model.read(cx);
         let refusal = model.refusal(&id);
         let count = model.count(&id).filter(|_| refusal.is_none());
-        let is_selected = self.place == Place::Kind(resource.clone());
         let label = plural(resource);
         let key = id.key();
         let is_pinned = Settings::get(cx).pinned.contains(&key);
-        let destination = Destination::Kind(resource.clone());
-        let muted = cx.theme().muted_foreground;
-        self.row(
-            SharedString::from(format!("{prefix}-{key}")),
-            label.clone(),
-            is_selected,
-            cx,
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .when(refusal.is_some(), |this| {
-                    this.text_color(muted.opacity(0.7))
+        let name = match (&refusal, count) {
+            (Some(refusal), _) => format!("{label}, {refusal}"),
+            (None, Some(count)) => format!("{label}, {}", format::digits(count)),
+            (None, None) => label.to_string(),
+        };
+        let place = Place::Kind(resource.clone());
+        self.item(format!("{prefix}-{key}"), label, place, cx)
+            .accessibility_label(name)
+            .when_some(count, |this, count| {
+                this.suffix(move |_, cx| caption(format::digits(count), cx))
+            })
+            .when_some(refusal, |this, refusal| {
+                let muted = cx.theme().muted_foreground;
+                this.text_color(muted).suffix(move |_, cx| {
+                    let refusal = refusal.clone();
+                    div()
+                        .id("refusal")
+                        .child(quiet_icon(IconName::Ban, cx).xsmall())
+                        .tooltip(move |window, cx| Tooltip::new(refusal.clone()).build(window, cx))
                 })
-                .child(label),
-        )
-        .when(refusal.is_some(), |this| {
-            this.child(
-                Icon::new(IconName::Ban)
-                    .xsmall()
-                    .text_color(muted.opacity(0.7)),
-            )
-        })
-        .children(count.map(|count| caption(format::digits(count), cx)))
-        .on_click(cx.listener(move |this, _, _, cx| this.go(destination.clone(), cx)))
-        .when_some(refusal, |this, refusal| {
-            this.tooltip(move |window, cx| Tooltip::new(refusal.clone()).build(window, cx))
-        })
-        .context_menu(move |menu, _, _| {
-            let key = key.clone();
-            let label = if is_pinned {
-                "Remove from the top"
-            } else {
-                "Keep at the top"
-            };
-            menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                Settings::update(cx, |values| {
-                    if is_pinned {
-                        values.pinned.retain(|pinned| *pinned != key);
-                    } else {
-                        values.pinned.push(key.clone());
-                    }
-                });
-            }))
-        })
-        .into_any_element()
+            })
+            .context_menu(move |menu, _, _| {
+                let key = key.clone();
+                let label = if is_pinned {
+                    "Remove from the top"
+                } else {
+                    "Keep at the top"
+                };
+                menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    Settings::update(cx, |values| {
+                        if is_pinned {
+                            values.pinned.retain(|pinned| *pinned != key);
+                        } else {
+                            values.pinned.push(key.clone());
+                        }
+                    });
+                }))
+            })
     }
 
-    /// Shows the first line of a section that the user can close.
-    fn render_heading(
+    /// Returns a section that the user can close, with its types.
+    fn group(
         &self,
         key: String,
         label: SharedString,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+        resources: &[ResourceType],
+        cx: &Context<Self>,
+    ) -> Part {
         let is_open = self.is_open(&key);
-        self.row(
-            SharedString::from(format!("section-{key}")),
-            label.clone(),
-            false,
-            cx,
-        )
-        .aria_expanded(is_open)
-        .mt_2()
-        .gap_1()
-        .child(caption(label, cx).font_medium().min_w_0().truncate())
-        .child(
-            quiet_icon(
-                if is_open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                },
-                cx,
-            )
-            .xsmall(),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.toggled.insert(key.clone(), !is_open);
-            cx.notify();
-        }))
-        .into_any_element()
+        let icon = if is_open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let menu = (is_open && !resources.is_empty()).then(|| {
+            let kinds = resources.iter().map(|kind| self.kind("kind", kind, cx));
+            SidebarMenu::new().gap_px().children(kinds)
+        });
+        let group = SidebarGroup::new(label.clone())
+            .suffix(move |_, cx| quiet_icon(icon, cx).xsmall())
+            .children(menu);
+        let toggled = key.clone();
+        let heading = Heading {
+            key,
+            label,
+            is_open,
+            toggle: Rc::new(cx.listener(move |this, _, _, cx| {
+                this.toggled.insert(toggled.clone(), !is_open);
+                cx.notify();
+            })),
+        };
+        Part::Section(heading, group)
     }
 
-    fn render_section(&self, section: Section, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let resources: Vec<ResourceType> = self
-            .model
-            .read(cx)
-            .resources()
-            .iter()
+    fn section(&self, section: Section, cx: &Context<Self>) -> Vec<Part> {
+        let resources = self.model.read(cx).resources().iter();
+        let resources: Vec<ResourceType> = resources
             .filter(|resource| resource.section == section)
             .map(|resource| resource.resource.clone())
             .collect();
@@ -268,112 +331,47 @@ impl Sidebar {
             return Vec::new();
         }
         let name = section_name(section);
-        let mut elements = vec![self.render_heading(name.to_owned(), name.into(), cx)];
-        if !self.is_open(name) {
-            return elements;
-        }
         if section != Section::Custom {
-            elements.extend(
-                resources
-                    .iter()
-                    .map(|resource| self.render_kind("kind", resource, cx)),
-            );
-            return elements;
+            return vec![self.group(name.to_owned(), name.into(), &resources, cx)];
         }
-        for group in resources.chunk_by(|first, second| first.group == second.group) {
-            let key = format!("custom/{}", group[0].group);
-            let is_open = self.is_open(&key);
-            elements.push(self.render_heading(key, group[0].group.clone().into(), cx));
-            if is_open {
-                elements.extend(
-                    group
-                        .iter()
-                        .map(|resource| self.render_kind("kind", resource, cx)),
-                );
-            }
-        }
-        elements
-    }
-
-    fn render_pinned(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let pinned = Settings::get(cx).pinned.clone();
-        let model = self.model.read(cx);
-        let resources: Vec<ResourceType> = pinned
-            .iter()
-            .filter_map(|key| {
-                let (group, kind) = key.split_once('/')?;
-                Some(model.resource(&KindId::new(group, kind))?.resource.clone())
-            })
-            .collect();
-        resources
-            .iter()
-            .map(|resource| self.render_kind("pinned", resource, cx))
-            .collect()
-    }
-
-    /// Shows the pages that belong to no type.
-    fn render_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let releases = self
-            .row(
-                "releases",
-                "Helm releases",
-                self.place == Place::Releases,
-                cx,
-            )
-            .child(quiet_icon(IconName::Package, cx))
-            .child("Helm releases")
-            .on_click(cx.listener(|this, _, _, cx| this.go(Destination::Releases, cx)));
-        let comparison = self
-            .row("comparison", "Compare", self.place == Place::Comparison, cx)
-            .child(quiet_icon(IconName::Columns2, cx))
-            .child("Compare")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.go(Destination::Comparison(None), cx);
+        let mut parts = vec![self.group(name.to_owned(), name.into(), &[], cx)];
+        if self.is_open(name) {
+            let groups = resources.chunk_by(|first, second| first.group == second.group);
+            parts.extend(groups.map(|group| {
+                let name = &group[0].group;
+                self.group(format!("custom/{name}"), name.clone().into(), group, cx)
             }));
-        v_flex().gap_px().child(releases).child(comparison)
+        }
+        parts
     }
 }
 
 impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = v_flex()
-            .py_2()
-            .gap_px()
-            .child(self.render_attention(cx))
-            .child(self.render_tools(cx))
-            .children(self.render_pinned(cx))
-            .children(
-                SECTIONS
-                    .into_iter()
-                    .flat_map(|section| self.render_section(section, cx))
-                    .collect::<Vec<_>>(),
-            );
-        let version = self.model.read(cx).version().map(|version| {
-            caption(format!("Kubernetes {}", version.version), cx)
-                .flex_none()
-                .px_4()
-                .py_2()
-        });
-        let theme = cx.theme();
-        v_flex()
-            .id("sidebar")
+        let sections = SECTIONS
+            .into_iter()
+            .flat_map(|section| self.section(section, cx));
+        let parts: Vec<Part> = std::iter::once(Part::Pages(Box::new(self.pages(cx))))
+            .chain(sections)
+            .collect();
+        let version = self.model.read(cx).version();
+        let version = version.map(|version| format!("Kubernetes {}", version.version));
+        // The component returns the focus to the item that had the focus last. A new ID
+        // removes the memory, so the Tab key leads to the open page.
+        div()
+            .id(("sidebar", self.visits))
             .role(Role::Navigation)
             .aria_label("Types")
-            .track_focus(&self.focus)
             .flex_none()
-            .w(WIDTH)
             .h_full()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(scroll_area("types", &self.scroll, |area| {
-                        area.child(content)
-                    })),
+                kit::Sidebar::new("types")
+                    .w(WIDTH)
+                    .collapsible(false)
+                    .children(parts)
+                    .when_some(version, |this, version| {
+                        this.footer(caption(version, cx).px_2())
+                    }),
             )
-            .children(version)
     }
 }

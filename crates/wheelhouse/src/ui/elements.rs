@@ -20,9 +20,10 @@ use gpui_kit::{
         notification::{Notification, NotificationType},
         scroll::Scrollbar,
         spinner::Spinner,
+        tag::Tag,
         v_flex,
     },
-    div, px, relative,
+    div, px, relative, transparent_black,
 };
 
 use jiff::Timestamp;
@@ -86,6 +87,16 @@ pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(CAPTION)
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
+}
+
+/// Shows the number of the problems.
+pub fn count_tag(count: usize, cx: &App) -> Tag {
+    let background = lamp(cx).opacity(0.22);
+    Tag::custom(background, cx.theme().foreground, transparent_black())
+        .small()
+        .flex_none()
+        .text_size(CAPTION)
+        .child(format::digits(count))
 }
 
 /// Shows an icon in the color of secondary information.

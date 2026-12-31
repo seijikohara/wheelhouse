@@ -1,6 +1,7 @@
 //! Tests of the window with invented clusters.
 
 mod failures;
+mod sidebar;
 mod small_window;
 mod stopping;
 
