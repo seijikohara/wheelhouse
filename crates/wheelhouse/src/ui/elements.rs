@@ -4,8 +4,8 @@ use std::ops::Range;
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, Entity, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Role, ScrollHandle,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, StyledText,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled, StyledText,
     TestSupportExt as _, Window, canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
@@ -20,6 +20,7 @@ use gpui_kit::{
         notification::{Notification, NotificationType},
         scroll::Scrollbar,
         spinner::Spinner,
+        tab::Tab,
         tag::Tag,
         v_flex,
     },
@@ -529,6 +530,26 @@ pub fn icon_button(
         .icon(Icon::new(icon))
         .accessibility_label(label.clone())
         .tooltip(label)
+}
+
+/// Returns a tab that the user can close. The user sees `mark` before the name, and `marks`
+/// after the name.
+pub fn closing_tab(
+    name: impl Into<SharedString>,
+    mark: impl IntoElement,
+    marks: impl IntoIterator<Item = AnyElement>,
+    close: Button,
+) -> Tab {
+    // A press on the button must not move the focus to the tab.
+    let close = div()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(close.xsmall());
+    let name = name.into();
+    Tab::new()
+        .aria_label(name.clone())
+        .child(div().min_w_0().truncate().text_size(BODY).child(name))
+        .prefix(mark)
+        .suffix(h_flex().flex_none().gap_1p5().children(marks).child(close))
 }
 
 /// Copies a text, and confirms the copy.

@@ -2,25 +2,28 @@
 
 use gpui_kit::{
     AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _, Window,
+    ParentElement as _, Pixels, Rems, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _, Window,
     component::{
-        ActiveTheme as _, Icon, Sizable as _, StyledExt as _, TitleBar,
+        ActiveTheme as _, Icon, Sizable as _, Size, TitleBar,
         button::{Button, ButtonVariants as _},
         h_flex,
         popover::Popover,
         spinner::Spinner,
+        tab::{Tab, TabBar},
         tooltip::Tooltip,
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, rems,
 };
 use jiff::Timestamp;
 
 use super::{
     Shell,
-    elements::{NO_VERIFICATION, icon_button, no_verification_mark},
+    elements::{
+        NO_VERIFICATION, closing_tab, count_tag, icon_button, no_verification_mark, quiet_icon,
+    },
     namespaces::NamespacePicker,
     sidebar,
 };
@@ -32,17 +35,17 @@ use crate::{
     format,
     model::{ClusterModel, Connection},
     settings::Settings,
-    theme::{BODY, CAPTION, TITLE_BAR_HEIGHT, lamp, mark},
+    theme::{TITLE_BAR_HEIGHT, lamp, mark},
 };
 
-const TAB_HEIGHT: f32 = 30.;
 const WIDEST_TAB: f32 = 220.;
+/// The heights of the tabs in the library, with the space above them.
+const LARGE_TAB_HEIGHT: Rems = rems(2.75);
+const MEDIUM_TAB_HEIGHT: Rems = rems(2.25);
 
 impl Shell {
     pub(super) fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tabs: Vec<AnyElement> = (0..self.tabs.len())
-            .map(|position| self.render_tab(position, cx).into_any_element())
-            .collect();
+        let tabs = (!self.tabs.is_empty()).then(|| self.render_tabs(cx));
         let model = self.model(cx);
         let is_on = model
             .as_ref()
@@ -58,19 +61,7 @@ impl Shell {
             .gap_2()
             .pl_2()
             .pr_3()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.background)
-            .child(
-                h_flex()
-                    .id("clusters")
-                    .role(Role::TabList)
-                    .aria_label("Open clusters")
-                    .min_w_0()
-                    .gap_1()
-                    .overflow_hidden()
-                    .children(tabs),
-            )
+            .children(tabs)
             .child(
                 icon_button("add-cluster", IconName::Plus, "Open a context")
                     .tooltip_with_action("Open a context", &ShowContexts, Some(WINDOW_CONTEXT))
@@ -97,7 +88,7 @@ impl Shell {
             .h(TITLE_BAR_HEIGHT)
             .pl(px(0.))
             .border_b_0()
-            .bg(theme.background)
+            .bg(theme.tab_bar)
             .child(
                 h_flex()
                     .size_full()
@@ -110,16 +101,43 @@ impl Shell {
                                 this.bg(theme.sidebar)
                                     .border_r_1()
                                     .border_color(theme.sidebar_border)
-                            })
-                            .when(!has_sidebar, |this| {
-                                this.border_b_1().border_color(theme.border)
                             }),
                     )
                     .child(content),
             )
     }
 
-    fn render_tab(&self, position: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let tabs: Vec<Tab> = (0..self.tabs.len())
+            .map(|position| self.render_tab(position, cx))
+            .collect();
+        // The protection and the namespaces take space from the tabs after a connection.
+        let width = self.tab_scroll.bounds().size.width;
+        if self.tab_width.replace(width) != width
+            && let Some(active) = self.active
+        {
+            self.tab_scroll.scroll_to_item(active);
+        }
+        let bar = TabBar::new("cluster-tabs")
+            .folder()
+            .with_size(tab_size(cx.theme().font_size))
+            .max_width(px(WIDEST_TAB))
+            .track_scroll(&self.tab_scroll)
+            .children(tabs)
+            .when_some(self.active, TabBar::selected_index)
+            .on_click(cx.listener(|this, position, window, cx| this.select(*position, window, cx)));
+        div()
+            .id("clusters")
+            .test_support()
+            .role(Role::Group)
+            .aria_label("Open clusters")
+            // The visible tab continues in the page below.
+            .self_end()
+            .min_w_0()
+            .child(bar)
+    }
+
+    fn render_tab(&self, position: usize, cx: &mut Context<Self>) -> Tab {
         let model = self.tabs[position].read(cx).model().read(cx);
         let is_active = self.active == Some(position);
         let name: SharedString = model.context().name.clone().into();
@@ -139,86 +157,34 @@ impl Shell {
         if problems > 0 {
             description = format!("{description}, {}", format::count(problems, "problem"));
         }
-        let theme = cx.theme();
-        let (hover, muted) = (theme.list_hover, theme.muted);
-        let lamp = lamp(cx);
-        h_flex()
-            .id(("cluster", position))
-            .test_support()
+        let protection = model.has_protection(cx).then(|| {
+            let icon = if model.is_protected(cx) {
+                IconName::Lock
+            } else {
+                IconName::LockOpen
+            };
+            quiet_icon(icon, cx).xsmall().into_any_element()
+        });
+        let warning = skips_verification.then(|| no_verification_mark(cx).into_any_element());
+        let count = (problems > 0).then(|| count_tag(problems, cx).into_any_element());
+        let marks = warning.into_iter().chain(protection).chain(count);
+        let mark = connection_mark(model.connection(), is_interrupted, color, cx);
+        let close = icon_button(
+            ("close-cluster", position),
+            IconName::X,
+            format!("Close {name}"),
+        )
+        .when(!is_active, |this| {
+            this.invisible()
+                .group_hover("cluster", |this| this.visible())
+        })
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.ask_to_close_tab(position, window, cx);
+        }));
+        closing_tab(name, mark, marks, close)
             .group("cluster")
-            .role(Role::Tab)
             .aria_label(description.clone())
-            .aria_selected(is_active)
-            .focusable()
-            .tab_stop(true)
-            .flex_none()
-            .h(px(TAB_HEIGHT))
-            .max_w(px(WIDEST_TAB))
-            .gap_2()
-            .pl_2p5()
-            .pr_1()
-            .rounded(theme.radius)
-            .text_size(BODY)
-            .when(is_active, |this| this.bg(muted).font_medium())
-            .when(!is_active, |this| {
-                this.text_color(theme.muted_foreground)
-                    .hover(|this| this.bg(hover))
-            })
-            .focus_visible(|this| this.bg(hover))
-            .child(connection_mark(
-                model.connection(),
-                is_interrupted,
-                color,
-                cx,
-            ))
-            .child(div().min_w_0().truncate().child(name.clone()))
-            .when(skips_verification, |this| {
-                this.child(no_verification_mark(cx))
-            })
-            .when(model.has_protection(cx), |this| {
-                this.child(
-                    Icon::new(if model.is_protected(cx) {
-                        IconName::Lock
-                    } else {
-                        IconName::LockOpen
-                    })
-                    .xsmall()
-                    .text_color(theme.muted_foreground),
-                )
-            })
-            .when(problems > 0, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .px_1()
-                        .rounded_sm()
-                        .bg(lamp.opacity(0.2))
-                        .text_size(CAPTION)
-                        .text_color(theme.foreground)
-                        .child(format::digits(problems)),
-                )
-            })
-            .child(
-                div()
-                    .invisible()
-                    .group_hover("cluster", |this| this.visible())
-                    .when(is_active, |this| this.visible())
-                    .child(
-                        icon_button(
-                            ("close-cluster", position),
-                            IconName::X,
-                            format!("Close {name}"),
-                        )
-                        .xsmall()
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.ask_to_close_tab(position, window, cx);
-                            },
-                        )),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.select(position, window, cx)))
             // The middle button closes a tab, as in a browser.
             .on_mouse_down(
                 MouseButton::Middle,
@@ -275,6 +241,18 @@ impl Shell {
             _ => None,
         };
         cx.notify();
+    }
+}
+
+/// Returns the largest size of the tabs that fits in the title bar.
+fn tab_size(text_size: Pixels) -> Size {
+    let fits = |height: Rems| height.to_pixels(text_size) <= TITLE_BAR_HEIGHT;
+    if fits(LARGE_TAB_HEIGHT) {
+        Size::Large
+    } else if fits(MEDIUM_TAB_HEIGHT) {
+        Size::Medium
+    } else {
+        Size::Small
     }
 }
 

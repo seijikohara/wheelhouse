@@ -1,9 +1,9 @@
 //! The list for the selection of namespaces.
 
 use gpui_kit::{
-    App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window,
+    App, AppContext as _, ClickEvent, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
     component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use wheelhouse_core::Namespaces;
 
-use super::{Shell, elements::caption};
+use super::{Shell, elements::caption, held_keys};
 use crate::{model::ClusterModel, theme::BODY};
 
 const WIDTH: f32 = 300.;
@@ -59,21 +59,25 @@ impl NamespacePicker {
         &mut self,
         _: &Entity<InputState>,
         event: &InputEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event {
-            InputEvent::PressEnter { .. } => {
-                let typed = self.search.read(cx).value().trim().to_owned();
-                // The user can lack the permission to list namespaces, so a complete
-                // name also works.
-                let name = self.names(cx).into_iter().next().or(Some(typed));
-                if let Some(name) = name.filter(|name| !name.is_empty()) {
-                    self.choose(Namespaces::Some(vec![name]), window, cx);
-                }
-            }
-            InputEvent::Change => cx.notify(),
-            _ => {}
+        if matches!(event, InputEvent::Change) {
+            cx.notify();
+        }
+    }
+
+    /// Selects the first name for the Return key in the search.
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !held_keys::is_return(event) || !self.search.focus_handle(cx).is_focused(window) {
+            return;
+        }
+        cx.stop_propagation();
+        let typed = self.search.read(cx).value().trim().to_owned();
+        // The user can lack the permission to list namespaces, so a complete name also works.
+        let name = self.names(cx).into_iter().next().unwrap_or(typed);
+        if !name.is_empty() {
+            self.choose(Namespaces::Some(vec![name]), window, cx);
         }
     }
 
@@ -152,7 +156,9 @@ impl Render for NamespacePicker {
                 }))
         });
         let rows: Vec<_> = rows.collect();
-        v_flex()
+        // The key that opened the list can still be down.
+        held_keys::ignore_in_dialog(v_flex())
+            .on_key_down(cx.listener(Self::on_key_down))
             .w(px(WIDTH))
             .p_2()
             .gap_2()

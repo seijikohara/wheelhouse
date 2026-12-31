@@ -5,6 +5,7 @@ mod settings;
 mod sidebar;
 mod small_window;
 mod stopping;
+mod tabs;
 
 use std::{sync::Arc, time::Duration};
 
@@ -275,12 +276,12 @@ fn a_connection_without_verification_shows_a_warning(cx: &mut TestAppContext) {
     };
     let mut app = TestApp::with_values(engine, values, cx);
     let warning = "does not verify the server";
-    assert!(app.shown_in(("cluster", 0_usize)).contains(warning));
+    assert!(app.shown_cluster().contains(warning));
     assert!(app.has("no-verification"), "the page before the connection");
     app.press("cmd-t");
     assert!(app.shown_in(("context", 0_usize)).contains(warning));
     app.click(("context", 0_usize));
-    assert!(app.shown_in(("cluster", 0_usize)).contains(warning));
+    assert!(app.shown_cluster().contains(warning));
 }
 
 #[gpui_kit::test]
@@ -289,7 +290,7 @@ fn a_verified_connection_shows_no_warning(cx: &mut TestAppContext) {
     let warning = "does not verify the server";
     assert!(!app.shown_in(("context", 0_usize)).contains(warning));
     app.open("staging");
-    assert!(!app.shown_in(("cluster", 0_usize)).contains(warning));
+    assert!(!app.shown_cluster().contains(warning));
 }
 
 #[gpui_kit::test]
@@ -633,17 +634,17 @@ fn the_problems_stay_during_an_interruption(cx: &mut TestAppContext) {
     };
     let before = problems(&app);
     assert!(!before.is_empty());
-    assert!(app.shown_in(("cluster", 0_usize)).contains("connected"));
+    assert!(app.shown_cluster().contains("connected"));
     assert!(!app.has("reconnect"));
     app.engine.staging.interrupt();
     app.wait(Duration::from_secs(2));
     assert_eq!(problems(&app), before);
     assert!(app.has("reconnect"));
-    assert!(app.shown_in(("cluster", 0_usize)).contains("not live"));
+    assert!(app.shown_cluster().contains("not live"));
     app.engine.staging.restore();
     app.wait(Duration::from_secs(2));
     assert!(!app.has("reconnect"));
-    assert!(!app.shown_in(("cluster", 0_usize)).contains("not live"));
+    assert!(!app.shown_cluster().contains("not live"));
     // The app explains the objects again after the interruption.
     app.engine.staging.remove("Service", "shop", "search");
     app.wait(Duration::from_secs(2));
@@ -756,7 +757,7 @@ fn a_log_moves_to_the_bottom_and_stays_there(cx: &mut TestAppContext) {
     app.show_tab(app.object("Deployment", "web"), DetailTab::Logs);
     assert!(app.has("log"));
     app.click("keep-log");
-    assert!(app.has(("dock-tab", 0_usize)));
+    assert!(app.has(("close-dock-tab", 0_usize)));
     app.press("cmd-2");
     assert!(app.has("log"));
     app.press("ctrl-`");
