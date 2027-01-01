@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, HighlightStyle, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
-    TestSupportExt as _, Window, combine_highlights,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, TestSupportExt as _, Window, combine_highlights,
     component::{
         ActiveTheme as _,
         menu::{ContextMenuExt as _, PopupMenuItem},
@@ -13,7 +13,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative, rems, rgb,
+    px, relative, rems, rgb, text,
 };
 use wheelhouse_core::LogSource;
 
@@ -24,7 +24,7 @@ use crate::{
     model::log::{Color, Level, Line, Look, matches},
     settings::Settings,
     theme::{CAPTION, ansi, mark},
-    ui::elements::copy,
+    ui::elements::{copy, open_state},
 };
 
 /// The width of a letter of the font for code in rem, at the size of a caption.
@@ -100,7 +100,7 @@ impl LogView {
     pub(super) fn render_line(
         &mut self,
         index: usize,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let number = self.shown.get(index).copied();
@@ -123,21 +123,28 @@ impl LogView {
         let source = self.buffer.sources()[line.source].clone();
         let source_name = names[line.source].clone();
         let source_color = mark(line.source, cx);
-        let level = match line.level {
-            Level::Normal => None,
-            Level::Warning => Some(theme.yellow),
-            Level::Error => Some(theme.red),
+        let (level, level_name) = match line.level {
+            Level::Normal => (None, None),
+            Level::Warning => (Some(theme.yellow), Some("Warning")),
+            Level::Error => (Some(theme.red), Some("Error")),
         };
+        let time = line.time.filter(|_| has_times).map(format::log_time);
+        // A busy log draws often, so the texts for VoiceOver exist only while it runs.
+        let description = window.is_a11y_active().then(|| {
+            let parts = [
+                Some(open_state(is_expanded)),
+                level_name,
+                Some(source_name.as_str()),
+                time.as_deref(),
+            ];
+            let parts = parts.into_iter().flatten().filter(|part| !part.is_empty());
+            parts.collect::<Vec<_>>().join(", ")
+        });
         let text = self.styled(line, is_current, cx);
         let (hover, color) = (theme.list_hover, theme.muted_foreground);
         let copied = line.text.clone();
         let view = cx.entity();
-        let time = line.time.filter(|_| has_times).map(|time| {
-            div()
-                .flex_none()
-                .text_color(color)
-                .child(format::log_time(time))
-        });
+        let time = time.map(|time| div().flex_none().text_color(color).child(time));
         let mark = (width > 0.).then(|| {
             div()
                 .id("source")
@@ -161,6 +168,12 @@ impl LogView {
         div()
             .id(("line", index))
             .test_support()
+            .role(Role::ListItem)
+            .aria_expanded(is_expanded)
+            .when_some(description, |this, description| {
+                this.aria_label(copied.to_string())
+                    .aria_description(description)
+            })
             .w_full()
             .flex()
             .items_start()
@@ -184,12 +197,12 @@ impl LogView {
                     .when(!wraps && !is_expanded, |this| this.truncate())
                     .child(text)
                     .children(expanded.map(|text| {
-                        let lines = text.lines().map(|line| {
+                        let lines = text.lines().enumerate().map(|(index, line)| {
                             // Each level of the JSON text has two spaces.
                             let depth = line.len() - line.trim_start().len();
                             div()
                                 .pl(rems(depth as f32 * LETTER))
-                                .child(line.trim_start().to_owned())
+                                .child(text!(id = ("part", index), line.trim_start().to_owned()))
                         });
                         div()
                             .my_1()

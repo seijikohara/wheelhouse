@@ -30,7 +30,7 @@ use crate::{
     theme::{BODY, CAPTION, health_color},
     ui::{
         data_table::{self, cell, text},
-        elements::{load_bar, state_shape},
+        elements::{limit_warning, load_bar, state_shape},
         object_commands,
     },
 };
@@ -182,8 +182,17 @@ impl TableDelegate for Rows {
     }
 
     fn cell_label(&self, row: usize, column: usize, _: &App) -> Option<SharedString> {
-        let text = self.shown[row].text(self.columns[column].value, Timestamp::now());
-        Some(text.into())
+        let (entry, value) = (&self.shown[row], self.columns[column].value);
+        let text = entry.text(value, Timestamp::now());
+        let amounts = entry.load.and_then(|load| amounts(load, value));
+        // The color of the bar shows the warning.
+        let warning = amounts
+            .filter(|_| matches!(value, Value::Cpu | Value::Memory))
+            .and_then(|(used, _, limit)| limit_warning(used, limit));
+        Some(match warning {
+            Some(warning) => format!("{text}, {warning}").into(),
+            None => text.into(),
+        })
     }
 
     /// Returns the namespace and the name. The list contains only one type.

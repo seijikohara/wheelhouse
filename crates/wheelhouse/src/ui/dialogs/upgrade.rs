@@ -1,8 +1,8 @@
 //! Asks for the chart and the values of a new revision of a Helm release.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, PathPromptOptions,
-    Render, Styled as _, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, PathPromptOptions, Render, Styled as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Disableable as _, WindowExt as _,
         alert::AlertVariant,
@@ -363,7 +363,10 @@ impl Render for UpgradeDialog {
                     .readonly(is_checking)
                     .aria_label("Your values"),
             );
-        let field = |name: &'static str, cx: &App| v_flex().gap_1p5().child(caption(name, cx));
+        let field = |name: &'static str, cx: &App| {
+            let title = caption(name, cx);
+            v_flex().id(name).gap_1p5().child(title)
+        };
         v_flex()
             .gap_4()
             .child(paragraph(

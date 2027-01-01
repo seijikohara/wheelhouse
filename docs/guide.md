@@ -715,6 +715,7 @@ Wheelhouse stores the settings in `~/Library/Preferences/io.github.seijikohara.w
 | Forwarded ports | The ports with the names of their objects |
 
 - **Absent content:** The file contains no credentials, no logs, and no content of objects.
+- **Lock file:** The file `io.github.seijikohara.wheelhouse.lock` in the temporary folder of your account (`$TMPDIR`) contains the process ID of the running app. Wheelhouse locks the file, and therefore runs only once.
 - **Other files:** Wheelhouse writes other files only when you save the lines of a log.
 - **Unreadable settings:** If Wheelhouse cannot read the settings, the app protects every context. The unreadable text stays in the same file, with the key `settings.damaged`.
 - **Protection after unreadable settings:** To remove the protection of a context, use the settings of the app.
@@ -740,6 +741,7 @@ If you quit during a change by Helm, the app waits for the end of `helm`:
 - **During an upgrade:** Wheelhouse asks first. After you confirm, Wheelhouse stops the upgrade in the same way as [**Stop**](#stop-a-change-by-helm).
 - **During a rollback or a removal:** A message shows that Wheelhouse waits, and the app quits after a successful change. If the change fails, the app stays open.
 - **Immediate end:** To end a rollback or a removal at once, click **Stop Helm and quit**.
+- **Start during the wait:** If you open Wheelhouse while it waits without a window, the app starts again after the end of `helm`.
 
 ## Solve a problem with the app
 

@@ -12,7 +12,7 @@ use gpui_kit::{
         resizable::{h_resizable, resizable_panel, v_resizable},
         v_flex,
     },
-    div, px, size,
+    div, px, size, text,
 };
 use wheelhouse_core::{Context as ClusterContext, Error, ObjectRef};
 
@@ -739,7 +739,7 @@ impl ClusterView {
                         .w_full()
                         .gap_2()
                         .text_color(cx.theme().muted_foreground)
-                        .child("Sign in again in a terminal, and then try again:")
+                        .child(text!("Sign in again in a terminal, and then try again:"))
                         .child(commands("copy-sign-in", &[command.to_owned()], cx).text_left())
                 });
                 let title = format!("Cannot connect to {name}");

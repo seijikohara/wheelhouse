@@ -16,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px,
+    px, text,
 };
 use jiff::Timestamp;
 use wheelhouse_core::{Changed, DrainPod, DrainProgress, Error, ObjectRef, RemainingPod, Revision};
@@ -30,7 +30,8 @@ use crate::{
     ui::{
         differences::Differences,
         elements::{
-            alert, banner, caption, commands, paragraph, plain, reading, scroll_area, titled_alert,
+            alert, banner, button_caption, caption, commands, named_paragraph, paragraph, plain,
+            reading, scroll_area, titled_alert,
         },
         held_keys,
     },
@@ -130,6 +131,7 @@ fn pod_list(
     scroll: &ScrollHandle,
 ) -> impl IntoElement + use<> {
     let label = format!("{title}: {}", pods.join(", "));
+    // VoiceOver reads the pods in the name of the list.
     let rows = pods.iter().map(|pod| {
         div()
             .line_height(px(POD))
@@ -150,7 +152,11 @@ fn pod_list(
 
 /// Shows a field with its name.
 fn field(name: &'static str, input: impl IntoElement, cx: &App) -> impl IntoElement {
-    v_flex().gap_1p5().child(caption(name, cx)).child(input)
+    v_flex()
+        .id(name)
+        .gap_1p5()
+        .child(caption(name, cx))
+        .child(input)
 }
 
 /// Returns some names, and the number of the others.
@@ -378,12 +384,14 @@ impl ReviewDialog {
     fn render_progress(&self, progress: &DrainProgress, cx: &App) -> AnyElement {
         let left = progress.remaining.len();
         let done = progress.total.saturating_sub(left);
-        let rows = progress.remaining.iter().take(NAMES).map(|pod| {
+        let rows = progress.remaining.iter().take(NAMES).enumerate();
+        let rows = rows.map(|(index, pod)| {
             let state = match &pod.wait_reason {
                 Some(reason) => format!("waits: {reason}"),
                 None => "ends".to_owned(),
             };
             h_flex()
+                .id(("remaining-pod", index))
                 .items_start()
                 .gap_2()
                 .text_size(BODY)
@@ -392,16 +400,16 @@ impl ReviewDialog {
                         .max_w_1_2()
                         .flex_none()
                         .truncate()
-                        .child(pod.pod.name().to_owned()),
+                        .child(text!(pod.pod.name().to_owned())),
                 )
                 .child(div().flex_1().min_w_0().child(caption(state, cx)))
         });
         v_flex()
             .gap_2()
-            .child(div().text_size(BODY).font_medium().child(format!(
+            .child(div().text_size(BODY).font_medium().child(text!(format!(
                 "{done} of {} left the node",
                 format::count(progress.total, "pod")
-            )))
+            ))))
             .children(rows)
             .when(left > NAMES, |this| {
                 this.child(caption(format!("and {} more", left - NAMES), cx))
@@ -431,12 +439,13 @@ impl ReviewDialog {
     /// Shows the state of the node after a drain that stopped, and the way back.
     fn render_stopped_drain(
         &self,
-        error: &Error,
         (node, remaining, reason): (&str, &[RemainingPod], &Error),
         cx: &Context<Self>,
     ) -> AnyElement {
         let (reason, state) = explain_stop(node, remaining.len(), reason);
+        let state = format!("{state}.");
         let pods = remaining.iter().map(remaining_text).collect::<Vec<_>>();
+        let label = format!("{reason} {state} {}", pods.join("; "));
         let pods = (!pods.is_empty()).then(|| {
             let title = "These pods still run";
             pod_list("remaining-pods", title, &pods, &self.remaining_pods)
@@ -453,12 +462,14 @@ impl ReviewDialog {
                         .id("review-error")
                         .test_support()
                         .role(Role::Status)
-                        .aria_label(explain(error))
+                        .aria_label(label.trim_end().to_owned())
                         .child(reason)
-                        .child(format!("{state}.")),
+                        .child(state),
                 )
                 .children(pods)
-                .child("Drain the node again to continue. This command opens it for new pods:")
+                .child(text!(
+                    "Drain the node again to continue. This command opens it for new pods:"
+                ))
                 .child(commands("copy-uncordon", &way_back.commands, cx))
                 .child(
                     h_flex().child(
@@ -483,7 +494,7 @@ impl ReviewDialog {
             error: reason,
         } = error
         {
-            return self.render_stopped_drain(error, (node, remaining, reason), cx);
+            return self.render_stopped_drain((node, remaining, reason), cx);
         }
         let fields = match error {
             Error::Conflict { fields, .. } => fields.as_slice(),
@@ -510,11 +521,7 @@ impl Render for ReviewDialog {
         let question = self.render_question(cx);
         let proposal = self.proposal.as_ref();
         let explanation = proposal.map(|proposal| {
-            paragraph(proposal.explanation.clone())
-                .id("explanation")
-                .test_support()
-                .role(Role::Paragraph)
-                .aria_label(proposal.explanation.clone())
+            named_paragraph("explanation", Role::Paragraph, proposal.explanation.clone())
         });
         let failure = match &self.state {
             State::Failed(failure) => Some(failure),
@@ -539,21 +546,15 @@ impl Render for ReviewDialog {
                 .test_support()
                 .role(Role::Status)
                 .aria_label(text)
-                .child(caption(text, cx))
+                .child(button_caption(text, cx))
         });
         let progress = match &self.state {
             State::Working(Some(progress)) => Some(self.render_progress(progress, cx)),
             _ => None,
         };
         let stopped = self.helm_change().filter(|_| self.is_stopping);
-        let stopping = stopped.map(|change| {
-            let text = change.result_of_stop();
-            paragraph(text.clone())
-                .id("stopping")
-                .test_support()
-                .role(Role::Status)
-                .aria_label(text)
-        });
+        let stopping = stopped
+            .map(|change| named_paragraph("stopping", Role::Status, change.result_of_stop()));
         let obstacle = self
             .obstacle(cx)
             .map(|text| alert("obstacle", IconName::Lock, AlertVariant::Warning, text));

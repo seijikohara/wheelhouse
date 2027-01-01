@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    Action, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Rems, Render,
-    SharedString, Styled as _, WeakEntity, Window,
+    Action, App, AppContext as _, Context, Entity, IntoElement, KeyContext, Keystroke,
+    ParentElement as _, Rems, Render, SharedString, Styled as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Icon, IndexPath, Sizable as _, WindowExt as _,
         command::{Command, CommandGroup, CommandItem, CommandState},
@@ -15,7 +15,7 @@ use gpui_kit::{
     div, px, rems,
 };
 
-use super::elements::caption;
+use super::elements::{button_caption, caption};
 use crate::{actions::WINDOW_CONTEXT, assets::IconName, theme::BODY};
 
 /// The library measures every row of a palette. A search finds the other rows.
@@ -215,13 +215,24 @@ fn rank(entry: &Entry, query: &str) -> Option<u8> {
     }
 }
 
-fn row(entry: &Entry, window: &Window, cx: &App) -> impl IntoElement + use<> {
-    let binding = match &entry.run {
-        Run::Action(action) => {
-            Kbd::binding_for_action(action.as_ref(), Some(WINDOW_CONTEXT), window)
-        }
-        Run::Call(_) => None,
+/// Returns the keys of a command as the palette shows them.
+fn shortcut(entry: &Entry, window: &Window) -> Option<SharedString> {
+    let Run::Action(action) = &entry.run else {
+        return None;
     };
+    let context = KeyContext::parse(WINDOW_CONTEXT).ok()?;
+    let binding = window.highest_precedence_binding_for_action_in_context(&**action, context)?;
+    let keys = binding.keystrokes().iter().map(|key| {
+        Kbd::format(&Keystroke {
+            modifiers: *key.modifiers(),
+            key: key.key().into(),
+            key_char: None,
+        })
+    });
+    Some(keys.collect::<Vec<_>>().join(" ").into())
+}
+
+fn row(entry: &Entry, shortcut: Option<SharedString>, cx: &App) -> impl IntoElement + use<> {
     h_flex()
         .w_full()
         .min_w_0()
@@ -241,24 +252,40 @@ fn row(entry: &Entry, window: &Window, cx: &App) -> impl IntoElement + use<> {
                 .child(entry.label.clone()),
         )
         .child(
-            caption(entry.detail.clone(), cx)
+            button_caption(entry.detail.clone(), cx)
                 .flex_1()
                 .min_w_0()
                 .truncate(),
         )
-        .children(binding)
+        .children(shortcut.map(Kbd::label))
 }
 
 impl Render for Palette {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this: WeakEntity<Self> = cx.weak_entity();
         let groups = self.groups().into_iter().map(|group| {
             let label = self.entries[group[0]].group.clone();
-            let items = group.into_iter().map(|index| {
+            let items = group.into_iter().enumerate().map(|(position, index)| {
                 let entry = self.entries[index].clone();
+                let shortcut = shortcut(&entry, window);
+                // VoiceOver reads only the label of a row. The title of the group has no node,
+                // so the first row also names the group.
+                let title = (position == 0).then_some(&entry.group);
+                let texts = [
+                    Some(&entry.label),
+                    Some(&entry.detail),
+                    shortcut.as_ref(),
+                    title,
+                ];
+                let texts: Vec<_> = texts
+                    .into_iter()
+                    .flatten()
+                    .map(SharedString::as_str)
+                    .filter(|text| !text.is_empty())
+                    .collect();
                 CommandItem::new()
-                    .label(entry.label.clone())
-                    .child(move |window, cx| row(&entry, window, cx))
+                    .label(texts.join(", "))
+                    .child(move |_, cx| row(&entry, shortcut.clone(), cx))
             });
             CommandGroup::new().label(label).items(items)
         });
