@@ -53,6 +53,8 @@ pub struct QuitQuestion {
     window: Rc<RefCell<Option<Window>>>,
     /// Whether the app waits for the end of a [`Delay`] without a window.
     is_waiting: Rc<Cell<bool>>,
+    /// Whether the user opened the app during the wait.
+    starts_again: Rc<Cell<bool>>,
 }
 
 #[derive(Clone)]
@@ -89,15 +91,27 @@ impl QuitQuestion {
                 return;
             }
             this.is_waiting.set(true);
-            let is_waiting = this.is_waiting.clone();
+            let this = this.clone();
             cx.spawn(async move |cx| {
                 ends.next().await;
-                is_waiting.set(false);
-                cx.update(|cx| cx.quit());
+                this.is_waiting.set(false);
+                cx.update(|cx| {
+                    if this.starts_again.get() {
+                        cx.restart();
+                    } else {
+                        cx.quit();
+                    }
+                });
             })
             .detach();
         })
         .detach();
+    }
+
+    /// Starts the app again after the wait for a [`Delay`], because the user opened the app.
+    /// A window opens only after the next start.
+    pub fn start_again(&self) {
+        self.starts_again.set(self.is_waiting.get());
     }
 
     /// Returns whether the app can quit. Otherwise, the window shows the reason.

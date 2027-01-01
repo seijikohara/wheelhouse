@@ -201,6 +201,9 @@ fn the_end_of_the_app_stops_an_upgrade_and_waits(cx: &mut TestAppContext) {
     app.start_upgrade();
     app.engine.staging.forget_calls();
     let question = app.quit_question();
+    let mut restart = app.cx.expect_restart();
+    // The app has a window, so macOS shows the window.
+    question.start_again();
     assert!(!question.can_quit());
     let reason = app.shown_in("leave-reason");
     assert!(reason.contains("at most 10 seconds"), "{reason}");
@@ -210,4 +213,20 @@ fn the_end_of_the_app_stops_an_upgrade_and_waits(cx: &mut TestAppContext) {
     app.cx.run_until_parked();
     assert!(question.can_quit());
     assert!(app.calls().is_empty(), "the change did not stop");
+    assert_eq!(restart.try_recv().unwrap(), None);
+}
+
+#[gpui_kit::test]
+fn the_app_starts_again_if_the_user_opens_it_during_the_wait(cx: &mut TestAppContext) {
+    let mut app = TestApp::new(cx);
+    app.start_upgrade();
+    let question = app.quit_question();
+    let mut restart = app.cx.expect_restart();
+    assert!(!question.can_quit());
+    app.click_during_work("leave");
+    question.start_again();
+    assert_eq!(restart.try_recv().unwrap(), None, "Helm did not end");
+    app.cx.run_until_parked();
+    assert!(restart.try_recv().unwrap().is_some());
+    assert!(question.can_quit());
 }

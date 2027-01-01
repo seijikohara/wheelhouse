@@ -741,6 +741,7 @@ If you quit during a change by Helm, the app waits for the end of `helm`:
 - **During an upgrade:** Wheelhouse asks first. After you confirm, Wheelhouse stops the upgrade in the same way as [**Stop**](#stop-a-change-by-helm).
 - **During a rollback or a removal:** A message shows that Wheelhouse waits, and the app quits after a successful change. If the change fails, the app stays open.
 - **Immediate end:** To end a rollback or a removal at once, click **Stop Helm and quit**.
+- **Start during the wait:** If you open Wheelhouse while it waits without a window, the app starts again after the end of `helm`.
 
 ## Solve a problem with the app
 
