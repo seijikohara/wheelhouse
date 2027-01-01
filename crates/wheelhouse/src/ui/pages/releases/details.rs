@@ -18,7 +18,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    relative,
+    relative, text,
 };
 use jiff::Timestamp;
 use wheelhouse_core::{Control, Error, Release, ReleaseContent};
@@ -301,6 +301,7 @@ impl ReleaseDetails {
                 div()
                     .id("release-title")
                     .role(Role::Heading)
+                    .aria_label(release.name.clone())
                     .text_size(TITLE)
                     .font_semibold()
                     .line_height(relative(1.25))
@@ -312,7 +313,7 @@ impl ReleaseDetails {
                     .text_size(BODY)
                     .text_color(health_color(health, cx))
                     .child(state_shape(health, cx))
-                    .child(state(release)),
+                    .child(text!(state(release))),
             )
             .children(problem)
             .child(
@@ -381,15 +382,15 @@ impl ReleaseDetails {
             format!("{ago} ({})", format::date_time(time))
         });
         let chart = format!("{} {}", release.chart, release.chart_version);
-        let mut rows = vec![fact("Chart", chart)];
+        let mut rows = vec![fact("Chart", text!(chart))];
         if let Some(version) = &release.app_version {
-            rows.push(fact("App version", version.clone()));
+            rows.push(fact("App version", text!(version.clone())));
         }
-        rows.push(fact("Revision", release.revision.to_string()));
-        rows.extend(updated.map(|text| fact("Updated", text)));
-        rows.push(fact("Stored in", store_name(release.store)));
+        rows.push(fact("Revision", text!(release.revision.to_string())));
+        rows.extend(updated.map(|text| fact("Updated", text!(text))));
+        rows.push(fact("Stored in", text!(store_name(release.store))));
         if !release.description.is_empty() {
-            rows.push(fact("Last change", release.description.clone()));
+            rows.push(fact("Last change", text!(release.description.clone())));
         }
         let notes = content.notes.trim();
         let notes = (!notes.is_empty()).then(|| {
@@ -455,6 +456,7 @@ impl ReleaseDetails {
         let changes = self.changes.get(&revision);
         let obstacle = self.obstacle(cx);
         v_flex()
+            .id(("revision", revision))
             .gap_1()
             .py_3()
             .border_b_1()
@@ -466,6 +468,11 @@ impl ReleaseDetails {
                     .child(state_shape(health(release), cx))
                     .child(
                         div()
+                            .id("revision-title")
+                            .role(Role::Label)
+                            .aria_value(title.clone())
+                            // The shape before the title shows the state.
+                            .aria_description(state(release))
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -476,11 +483,12 @@ impl ReleaseDetails {
                         caption("Present", cx).into_any_element()
                     } else {
                         let release = release.clone();
+                        let label = "Roll back…";
                         Button::new(("roll-back", revision))
                             .outline()
                             .small()
-                            .label("Roll back…")
-                            .accessibility_label(format!("Roll back to revision {revision}"))
+                            .label(label)
+                            .accessibility_label(format!("{label}, revision {revision}"))
                             .disabled(obstacle.is_some())
                             .when_some(obstacle, Button::tooltip)
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -501,8 +509,8 @@ impl ReleaseDetails {
                     Loaded::Failed(error) => caption(plain(error), cx).into_any_element(),
                     Loaded::Ready(differences) => differences.render(cx),
                 });
-                let label = format!("Changes since revision {revision}");
                 let title = "Changes since this revision";
+                let label = format!("{title}, revision {revision}");
                 Collapsible::new()
                     .open(changes.is_some())
                     .gap_1()

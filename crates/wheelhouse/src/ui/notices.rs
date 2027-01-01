@@ -3,13 +3,20 @@
 use std::{rc::Rc, time::Duration};
 
 use gpui_kit::{
-    App, SharedString, Window,
+    App, IntoElement as _, ParentElement as _, Rems, SharedString, Styled as _, Window,
     component::{
-        Sizable as _, WindowExt as _,
+        Sizable as _, StyledExt as _, WindowExt as _,
         button::Button,
         notification::{Notification, NotificationType},
+        v_flex,
     },
+    div,
+    prelude::FluentBuilder as _,
+    rems, text,
 };
+
+/// The height of a line, as in the notifications of GPUI Kit.
+const LINE_HEIGHT: Rems = rems(1.25);
 
 /// The identity of the messages. A new message replaces the previous one.
 struct OperationNotice;
@@ -17,21 +24,36 @@ struct OperationNotice;
 /// The time for which the button for the way back stays.
 const OFFER_TIME: Duration = Duration::from_secs(20);
 
+/// Creates a message whose texts VoiceOver reads.
+///
+/// The title and the message of the `Notification` are strings without a node.
+pub fn notification(title: Option<SharedString>, message: Option<SharedString>) -> Notification {
+    Notification::new().content(move |_, _, _| {
+        let line = || div().text_sm().line_height(LINE_HEIGHT);
+        v_flex()
+            .when_some(title.clone(), |this, title| {
+                this.child(line().font_semibold().child(text!(title)))
+            })
+            .when_some(message.clone(), |this, message| {
+                this.child(line().child(text!(message)))
+            })
+            .into_any_element()
+    })
+}
+
 /// Informs the user about a finished operation.
 pub fn inform(title: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-    let notice = Notification::new()
+    let notice = notification(None, Some(title.into()))
         .id::<OperationNotice>()
-        .with_type(NotificationType::Success)
-        .message(title);
+        .with_type(NotificationType::Success);
     window.push_notification(notice, cx);
 }
 
 /// Explains why the app does not start an operation.
 pub fn refuse(reason: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
-    let notice = Notification::new()
+    let notice = notification(None, Some(reason.into()))
         .id::<OperationNotice>()
-        .with_type(NotificationType::Info)
-        .message(reason);
+        .with_type(NotificationType::Info);
     window.push_notification(notice, cx);
 }
 
@@ -65,10 +87,9 @@ fn offer(
     cx: &mut App,
 ) {
     let act = Rc::new(act);
-    let notice = Notification::new()
+    let notice = notification(None, Some(title.into()))
         .id::<OperationNotice>()
         .with_type(NotificationType::Success)
-        .message(title)
         .action(move |_, _, cx| {
             let act = act.clone();
             Button::new(id)
@@ -92,11 +113,9 @@ pub fn warn(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let notice = Notification::new()
+    let notice = notification(Some(title.into()), Some(reason.into()))
         .id::<OperationNotice>()
         .with_type(NotificationType::Error)
-        .title(title)
-        .message(reason)
         .autohide(false);
     window.push_notification(notice, cx);
 }

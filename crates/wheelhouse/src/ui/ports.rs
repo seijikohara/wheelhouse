@@ -1,10 +1,10 @@
 //! The list of the forwarded ports.
 
 use gpui_kit::{
-    App, Context, Entity, IntoElement, ParentElement as _, Render, ScrollHandle, Styled as _,
-    Subscription, Window,
+    App, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    ScrollHandle, Styled as _, Subscription, Window,
     component::{ActiveTheme as _, Sizable as _, button::Button, h_flex, v_flex},
-    div,
+    div, text,
 };
 use wheelhouse_insight::Health;
 
@@ -85,6 +85,7 @@ fn render_forward(
         _ => None,
     };
     h_flex()
+        .id(("port", id))
         .w_full()
         .gap_4()
         .px_4()
@@ -102,12 +103,12 @@ fn render_forward(
                         .gap_2()
                         .child(code(local, cx))
                         .child(caption("leads to", cx))
-                        .child(div().min_w_0().truncate().child(format!(
+                        .child(div().min_w_0().truncate().child(text!(format!(
                             "{} {}, port {}",
                             object.resource.kind,
                             object.name(),
                             forward.port
-                        ))),
+                        )))),
                 )
                 .child(
                     h_flex()

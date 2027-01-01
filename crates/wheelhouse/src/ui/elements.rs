@@ -3,13 +3,14 @@
 use std::{
     hash::{DefaultHasher, Hash as _, Hasher as _},
     ops::Range,
+    panic::Location,
 };
 
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Div, ElementId, Entity, HighlightStyle, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, Role,
-    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled, StyledText,
-    TestSupportExt as _, Window, canvas,
+    InteractiveElement, Interactivity, IntoElement, MouseButton, ParentElement as _, Pixels, Role,
+    ScrollHandle, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    TestSupportExt as _, Text, Window, canvas,
     component::{
         ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         alert::{Alert, AlertVariant},
@@ -22,19 +23,22 @@ use gpui_kit::{
         },
         h_flex,
         input::{Editor, EditorState},
-        notification::{Notification, NotificationType},
+        notification::NotificationType,
         scroll::Scrollbar,
         spinner::Spinner,
         tab::Tab,
         tag::Tag,
         v_flex,
     },
-    div, px, relative, transparent_black,
+    div,
+    prelude::FluentBuilder as _,
+    px, relative, text, transparent_black,
 };
 
 use jiff::Timestamp;
 use wheelhouse_insight::Health;
 
+use super::notices::notification;
 use crate::{
     assets::IconName,
     format,
@@ -50,11 +54,68 @@ const NEAR_LIMIT: u64 = 90;
 /// The width of the names, with the space before the values.
 const FACT_NAME_WIDTH: f32 = 124.;
 
+/// Creates a text that VoiceOver reads, unless the text is empty. GPUI creates no accessibility
+/// node for a plain string.
+///
+/// The place of the call identifies the text. A call that runs several times needs a parent
+/// with a different ID each time. The functions below that show a text have the same rule.
+#[track_caller]
+fn readable(text: impl Into<SharedString>) -> Text {
+    let text = text.into();
+    if text.is_empty() {
+        Text::new_inaccessible(text)
+    } else {
+        Text::new(ElementId::CodeLocation(*Location::caller()), text)
+    }
+}
+
+/// Gives a button a description for VoiceOver.
+pub trait Described {
+    /// Sets the text that VoiceOver reads after the name.
+    fn accessibility_description(self, description: impl Into<SharedString>) -> Self;
+}
+
+impl Described for Button {
+    fn accessibility_description(mut self, description: impl Into<SharedString>) -> Self {
+        // The button of the library has no such method. Its tooltip also sets the
+        // description, but the tooltip is visible.
+        struct Node<'a>(&'a mut Button);
+
+        impl InteractiveElement for Node<'_> {
+            fn interactivity(&mut self) -> &mut Interactivity {
+                self.0.interactivity()
+            }
+        }
+
+        impl StatefulInteractiveElement for Node<'_> {}
+
+        Node(&mut self).aria_description(description);
+        self
+    }
+}
+
+/// Returns the description of an element that opens and closes. macOS has no attribute for
+/// `aria_expanded`, so VoiceOver reads only a text.
+pub fn open_state(is_open: bool) -> &'static str {
+    if is_open { "Expanded" } else { "Collapsed" }
+}
+
 /// Shows text in the font for code.
+#[track_caller]
 pub fn code(text: impl Into<SharedString>, cx: &App) -> Div {
-    div()
-        .font_family(cx.theme().mono_font_family.clone())
-        .child(text.into())
+    code_style(cx).child(readable(text))
+}
+
+/// Creates a [`code`] inside an element with a name, such as a button or a row.
+///
+/// VoiceOver reads only the name and the description of such an element. The caller adds the
+/// text to one of them.
+pub fn button_code(text: impl Into<SharedString>, cx: &App) -> Div {
+    code_style(cx).child(text.into())
+}
+
+fn code_style(cx: &App) -> Div {
+    div().font_family(cx.theme().mono_font_family.clone())
 }
 
 /// Shows an editor for code in the space of its parent.
@@ -69,7 +130,9 @@ pub fn code_editor(state: &Entity<EditorState>) -> Editor {
 }
 
 /// Shows a text in which backticks mark names and commands.
-pub fn prose(text: &str, cx: &App) -> StyledText {
+#[track_caller]
+pub fn prose(text: &str, cx: &App) -> Stateful<Div> {
+    let id = ElementId::CodeLocation(*Location::caller());
     let mut plain = String::with_capacity(text.len());
     let mut marks = Vec::new();
     let mut start = None;
@@ -90,7 +153,13 @@ pub fn prose(text: &str, cx: &App) -> StyledText {
         background_color: Some(cx.theme().foreground.opacity(0.08)),
         ..HighlightStyle::default()
     };
-    StyledText::new(plain).with_highlights(marks.into_iter().map(|mark| (mark, style)))
+    let plain = SharedString::from(plain);
+    let marks = marks.into_iter().map(|mark| (mark, style));
+    div()
+        .id(id)
+        .role(Role::Label)
+        .aria_value(plain.clone())
+        .child(StyledText::new(plain).with_highlights(marks))
 }
 
 /// Returns the message of an error without the marks for code.
@@ -99,11 +168,21 @@ pub fn plain(error: &wheelhouse_core::Error) -> String {
 }
 
 /// Shows secondary information.
+#[track_caller]
 pub fn caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    caption_style(cx).child(readable(text))
+}
+
+/// Creates a [`caption`] inside an element with a name, such as a button or a row. The caller
+/// adds the text to the name or to the description.
+pub fn button_caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    caption_style(cx).child(text.into())
+}
+
+fn caption_style(cx: &App) -> Div {
     div()
         .text_size(CAPTION)
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
 }
 
 /// Shows the number of the problems.
@@ -138,6 +217,29 @@ pub fn state_shape(health: Health, cx: &App) -> Icon {
         .text_color(health_color(health, cx))
 }
 
+/// Returns the meaning of the other color of a bar, if the used amount is near the limit.
+pub fn limit_warning(used: u64, limit: Option<u64>) -> Option<&'static str> {
+    let limit = limit.filter(|limit| *limit > 0)?;
+    (used >= limit * NEAR_LIMIT / 100).then_some("Near the limit")
+}
+
+/// Shows a used amount in words. VoiceOver also reads the meaning of the color of its bar.
+pub fn used_amount(
+    text: impl Into<SharedString>,
+    used: u64,
+    limit: Option<u64>,
+) -> impl IntoElement {
+    let text = text.into();
+    div()
+        .id("used-amount")
+        .role(Role::Label)
+        .aria_value(text.clone())
+        .when_some(limit_warning(used, limit), |this, warning| {
+            this.aria_description(warning)
+        })
+        .child(text)
+}
+
 /// Shows a used amount in a bar. The line in the bar is the reserved amount, and its
 /// end is the highest one.
 ///
@@ -151,9 +253,9 @@ pub fn load_bar(used: u64, request: Option<u64>, limit: Option<u64>, cx: &App) -
         .unwrap_or_else(|| used.max(request.unwrap_or(0)) * 5 / 4)
         .max(1);
     let share = |amount: u64| (amount as f32 / end as f32).min(1.);
-    let color = match limit {
-        Some(limit) if used >= limit * NEAR_LIMIT / 100 => theme.yellow,
-        _ => theme.primary,
+    let color = match limit_warning(used, limit) {
+        Some(_) => theme.yellow,
+        None => theme.primary,
     };
     div()
         .relative()
@@ -195,7 +297,7 @@ pub fn explained(
 ) -> Empty {
     let explanation = EmptyDescription::new()
         .text_size(BODY)
-        .child(explanation.into());
+        .child(text!(explanation));
     let header = empty_header(icon, title).description(explanation);
     Empty::new().size_full().header(header)
 }
@@ -228,6 +330,7 @@ pub fn empty_actions(content: impl IntoElement) -> EmptyContent {
 }
 
 /// Shows that a page reads its content.
+#[track_caller]
 pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
     h_flex()
         .size_full()
@@ -237,7 +340,7 @@ pub fn reading(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(BODY)
         .text_color(cx.theme().muted_foreground)
         .child(Spinner::new().small())
-        .child(text.into())
+        .child(readable(text))
 }
 
 /// Shows the title of a part of a page.
@@ -246,22 +349,46 @@ pub fn heading(title: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(title.clone())
         .role(Role::Heading)
+        .aria_label(title.clone())
         .text_size(BODY)
         .font_semibold()
         .child(title)
 }
 
 /// Shows a text that a user reads as a whole.
+#[track_caller]
 pub fn paragraph(text: impl Into<SharedString>) -> Div {
+    paragraph_style().child(readable(text))
+}
+
+/// Creates a [`paragraph`] inside an element with a name. The caller adds the text to the name.
+pub fn group_paragraph(text: impl Into<SharedString>) -> Div {
+    paragraph_style().child(text.into())
+}
+
+/// Creates a [`paragraph`] with a role and an ID. The text is the name of the element.
+pub fn named_paragraph(
+    id: &'static str,
+    role: Role,
+    text: impl Into<SharedString>,
+) -> impl IntoElement {
+    let text = text.into();
+    group_paragraph(text.clone())
+        .id(id)
+        .test_support()
+        .role(role)
+        .aria_label(text)
+}
+
+fn paragraph_style() -> Div {
     div()
         .max_w(text_width(READING_WIDTH))
         .text_size(BODY)
         .line_height(relative(1.5))
-        .child(text.into())
 }
 
 /// Returns the button that opens and closes the content of a `Collapsible`. The button
-/// shows `content`. The caller adds the click handler.
+/// shows `content`, and `label` must contain its text. The caller adds the click handler.
 pub fn disclosure(
     id: impl Into<ElementId>,
     is_open: bool,
@@ -283,6 +410,7 @@ pub fn disclosure(
         .px_1()
         .aria_expanded(is_open)
         .accessibility_label(label)
+        .accessibility_description(open_state(is_open))
         .child(
             h_flex()
                 .w_full()
@@ -300,35 +428,42 @@ pub struct Fact {
     value: AnyElement,
 }
 
-/// Returns a name with its value for [`facts`].
+/// Returns a name with its value for [`facts`]. The value needs its own node for VoiceOver.
 pub fn fact(name: &'static str, value: impl IntoElement) -> Fact {
     let value = value.into_any_element();
     Fact { name, value }
 }
 
 /// Shows names with their values in two columns.
-pub fn facts(facts: impl IntoIterator<Item = Fact>) -> DescriptionList {
+#[track_caller]
+pub fn facts(facts: impl IntoIterator<Item = Fact>) -> Stateful<Div> {
+    let id = ElementId::CodeLocation(*Location::caller());
     let list = DescriptionList::horizontal()
         .large()
         .columns(1)
         .bordered(false)
         .label_width(text_width(FACT_NAME_WIDTH));
     let text_style = |element: Div| element.text_size(BODY).line_height(relative(1.45));
-    facts.into_iter().fold(list, |list, Fact { name, value }| {
+    let facts = facts.into_iter().enumerate();
+    let list = facts.fold(list, |list, (index, Fact { name, value })| {
+        let name = text!(id = ("name", index), name);
         let value = div().max_w(text_width(READING_WIDTH)).child(value);
         list.item(
             text_style(div()).pr_2().child(name).into_any_element(),
-            text_style(value).into_any_element(),
+            text_style(value).id(("value", index)).into_any_element(),
             1,
         )
-    })
+    });
+    div().id(id).child(list)
 }
 
 /// Shows commands as in a terminal, with a button that copies them.
-pub fn commands(id: impl Into<ElementId>, lines: &[String], cx: &App) -> Div {
+pub fn commands(id: impl Into<ElementId>, lines: &[String], cx: &App) -> Stateful<Div> {
+    let id = id.into();
     let text = lines.join("\n");
     let theme = cx.theme();
     h_flex()
+        .id((id.clone(), "lines"))
         .w_full()
         .items_start()
         .gap_2()
@@ -345,9 +480,12 @@ pub fn commands(id: impl Into<ElementId>, lines: &[String], cx: &App) -> Div {
                 .text_size(CAPTION)
                 .line_height(relative(1.5))
                 // A long option must not break at its hyphens.
-                .children(lines.iter().map(|line| {
+                .children(lines.iter().enumerate().map(|(index, line)| {
                     let words = line.split(' ').map(|word| div().child(word.to_owned()));
                     h_flex()
+                        .id(("line", index))
+                        .role(Role::Label)
+                        .aria_value(line.clone())
                         .font_family(theme.mono_font_family.clone())
                         .flex_wrap()
                         .gap_x_2()
@@ -459,7 +597,7 @@ pub fn interruption(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(format!("Not live since {since}"))
+                    .child(text!(format!("Not live since {since}")))
                     .child(caption(plain(error), cx).truncate()),
             )
             .child(
@@ -595,11 +733,11 @@ pub fn copy(text: impl Into<String>, name: &str, window: &mut Window, cx: &mut A
 
 fn confirm_copy(name: &str, window: &mut Window, cx: &mut App) {
     struct Copied;
+    let message = format!("Copied {name}").into();
     window.push_notification(
-        Notification::new()
+        notification(None, Some(message))
             .id::<Copied>()
-            .with_type(NotificationType::Success)
-            .message(format!("Copied {name}")),
+            .with_type(NotificationType::Success),
         cx,
     );
 }

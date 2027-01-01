@@ -47,6 +47,10 @@ pub fn run() {
         .with_quit_mode(QuitMode::Explicit);
     let question = QuitQuestion::default();
     question.install();
+    app.on_reopen({
+        let question = question.clone();
+        move |_| question.start_again()
+    });
     app.run(move |cx| {
         gpui_kit::init(cx);
         wheelhouse_terminal::init(cx);

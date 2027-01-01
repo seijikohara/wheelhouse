@@ -56,8 +56,8 @@ use crate::{
     ui::{
         data_table,
         elements::{
-            caption, copy, empty, empty_actions, explained, icon_button, interruption,
-            measure_width, plain, reading, state_shape,
+            button_caption, caption, copy, empty, empty_actions, explained, icon_button,
+            interruption, measure_width, plain, reading, state_shape,
         },
         object_commands::{self, ObjectCommand},
     },
@@ -625,6 +625,7 @@ impl ListPage {
                             Health::Off | Health::Unknown => ("off", "Off"),
                         };
                         let is_active = self.health == Some(health);
+                        let count = format::digits(count);
                         Button::new(id)
                             .ghost()
                             .small()
@@ -634,7 +635,7 @@ impl ListPage {
                                     .gap_1p5()
                                     .child(state_shape(health, cx))
                                     .child(name)
-                                    .child(caption(format::digits(count), cx)),
+                                    .child(button_caption(count.clone(), cx)),
                             )
                             .accessibility_label(format!("{count} {name}"))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -685,6 +686,7 @@ impl ListPage {
                         div()
                             .id("list-title")
                             .role(gpui_kit::Role::Heading)
+                            .aria_label(title.clone())
                             .text_size(TITLE)
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .child(title),

@@ -42,6 +42,8 @@ use crate::{
     },
 };
 
+/// The title of the page and the name of its table.
+const PAGE_TITLE: &str = "Helm releases";
 /// The narrowest list. It has space for the names, the namespaces, and the states.
 const LIST_WIDTH: f32 = 400.;
 /// The width of new details. They become narrower in a small window.
@@ -293,7 +295,7 @@ impl ReleasesPage {
                     .children(hidden)
                     .child(div().flex_1().min_h_0().child(data_table::table(
                         &self.table,
-                        "Helm releases",
+                        PAGE_TITLE,
                         window,
                         cx,
                     )))
@@ -324,9 +326,10 @@ impl Render for ReleasesPage {
                         div()
                             .id("releases-title")
                             .role(Role::Heading)
+                            .aria_label(PAGE_TITLE)
                             .text_size(TITLE)
                             .font_semibold()
-                            .child("Helm releases"),
+                            .child(PAGE_TITLE),
                     )
                     .when(count > 0, |this| {
                         this.child(caption(format::digits(count), cx))

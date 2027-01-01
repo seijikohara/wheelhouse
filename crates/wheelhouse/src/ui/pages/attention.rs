@@ -20,7 +20,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative,
+    px, relative, text,
 };
 use jiff::Timestamp;
 use wheelhouse_core::{LogQuery, LogUpdate};
@@ -34,8 +34,8 @@ use crate::{
     ui::{
         broken_chain::broken_chain,
         elements::{
-            alert, caption, code, disclosure, empty_actions, explained, interruption, plain, prose,
-            reading, scroll_area,
+            alert, button_caption, caption, code, disclosure, empty_actions, explained,
+            interruption, plain, prose, reading, scroll_area,
         },
     },
 };
@@ -149,10 +149,12 @@ impl AttentionPage {
         let open = || items.iter().filter(|item| item.resolved_at.is_none());
         let count = open().count();
         let title = format!("{} in {place}", format::count(count, "problem"));
-        let filter = |severity: Severity, id: &'static str, name: &'static str| {
+        let filter = |severity: Severity, id: &'static str| {
+            let name = severity_name(severity);
             let count = open()
                 .filter(|item| item.finding.severity == severity)
                 .count();
+            let count = format::digits(count);
             let is_active = self.severity == Some(severity);
             Button::new(id)
                 .ghost()
@@ -167,7 +169,7 @@ impl AttentionPage {
                                 .text_color(severity_color(severity, cx)),
                         )
                         .child(name)
-                        .child(caption(format::digits(count), cx)),
+                        .child(button_caption(count.clone(), cx)),
                 )
                 .accessibility_label(format!("{count} {name}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -191,8 +193,8 @@ impl AttentionPage {
             .child(
                 h_flex()
                     .gap_1()
-                    .child(filter(Severity::Critical, "critical", "Broken now"))
-                    .child(filter(Severity::Warning, "warning", "Needs a look")),
+                    .child(filter(Severity::Critical, "critical"))
+                    .child(filter(Severity::Warning, "warning")),
             )
     }
 
@@ -232,7 +234,9 @@ impl AttentionPage {
                                     .min_w_0()
                                     .text_size(gpui_kit::rems(0.9375))
                                     .font_semibold()
-                                    .child(prose(&finding.title, cx)),
+                                    .child(prose(&finding.title, cx).when(!is_resolved, |this| {
+                                        this.aria_description(severity_name(finding.severity))
+                                    })),
                             )
                             .child(match since {
                                 _ if is_resolved => caption("Resolved", cx),
@@ -331,6 +335,7 @@ impl AttentionPage {
             .enumerate()
             .map(|(number, (text, target))| {
                 h_flex()
+                    .id(("step", number))
                     .items_start()
                     .gap_2()
                     .text_size(BODY)
@@ -340,7 +345,7 @@ impl AttentionPage {
                             .flex_none()
                             .w_4()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{}.", number + 1)),
+                            .child(text!(format!("{}.", number + 1))),
                     )
                     .child(
                         v_flex()
@@ -375,7 +380,8 @@ impl AttentionPage {
         }
         let key = finding.key.clone();
         let is_open = self.open.contains(&key);
-        let rows = finding.evidence.iter().filter(|_| is_open).map(|evidence| {
+        let rows = finding.evidence.iter().filter(|_| is_open);
+        let rows = rows.enumerate().map(|(position, evidence)| {
             let (source, value, detail) = match evidence {
                 Evidence::Event {
                     object,
@@ -399,6 +405,7 @@ impl AttentionPage {
                 ),
             };
             v_flex()
+                .id(("fact", position))
                 .gap_0p5()
                 .child(
                     h_flex()
@@ -431,6 +438,14 @@ impl AttentionPage {
                 .content(v_flex().pl_6().gap_3().children(rows))
                 .into_any_element(),
         )
+    }
+}
+
+/// Returns the meaning of the color and the shape of the icon.
+fn severity_name(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "Broken now",
+        Severity::Warning => "Needs a look",
     }
 }
 

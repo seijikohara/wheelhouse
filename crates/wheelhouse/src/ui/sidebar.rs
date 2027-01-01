@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use wheelhouse_core::{ResourceType, Section};
 
-use super::elements::{caption, count_tag, quiet_icon};
+use super::elements::{Described as _, button_caption, caption, count_tag, open_state, quiet_icon};
 use crate::{
     assets::IconName,
     format,
@@ -115,6 +115,7 @@ impl SidebarItem for Part {
             .h_8()
             .aria_expanded(heading.is_open)
             .accessibility_label(heading.label)
+            .accessibility_description(open_state(heading.is_open))
             .on_click(move |event, window, cx| toggle(event, window, cx));
         div()
             .relative()
@@ -256,7 +257,7 @@ impl Sidebar {
         self.item(format!("{prefix}-{key}"), label, place, cx)
             .accessibility_label(name)
             .when_some(count, |this, count| {
-                this.suffix(move |_, cx| caption(format::digits(count), cx))
+                this.suffix(move |_, cx| button_caption(format::digits(count), cx))
             })
             .when_some(refusal, |this, refusal| {
                 let muted = cx.theme().muted_foreground;

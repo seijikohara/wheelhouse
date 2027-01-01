@@ -1,11 +1,12 @@
 //! The containers of a pod, or of the pods that a workload creates.
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, IntoElement, ParentElement as _, SharedString, Styled as _,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Stateful, Styled as _,
     component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
-    relative,
+    relative, text,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -20,7 +21,7 @@ use crate::{
     format,
     model::kinds::{items, text},
     theme::{BODY, CAPTION, health_color},
-    ui::elements::{Fact, caption, code, fact, facts, load_bar, state_shape},
+    ui::elements::{Fact, caption, code, fact, facts, load_bar, state_shape, used_amount},
 };
 
 /// The state of a container in words.
@@ -144,7 +145,7 @@ impl DetailsPanel {
         role: &'static str,
         load: Option<&ContainerUsage>,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let state = status.map(|status| read_state(status, !role.is_empty(), Timestamp::now()));
         let restarts = status
             .and_then(|status| status["restartCount"].as_u64())
@@ -160,14 +161,15 @@ impl DetailsPanel {
                 Some(end) => format!("{count}. {end}"),
                 None => count,
             };
-            known.push(fact("Restarted", text));
+            known.push(fact("Restarted", text!(text)));
         }
         known.extend(render_loads(container, load, cx));
         let sources = self.render_sources(index, container, cx);
         if !sources.is_empty() {
             known.push(fact("Environment", v_flex().children(sources)));
         }
-        let mounts = items(container, "/volumeMounts").iter().map(|mount| {
+        let mounts = items(container, "/volumeMounts").iter().enumerate();
+        let mounts = mounts.map(|(index, mount)| {
             let mode = if mount["readOnly"] == true {
                 " (read only)"
             } else {
@@ -175,13 +177,14 @@ impl DetailsPanel {
             };
             let line = format!("{}{mode}", text(mount, "/mountPath"));
             h_flex()
+                .id(("mount", index))
                 .items_baseline()
                 .gap_1p5()
                 .child(code(line, cx).text_size(CAPTION).min_w_0())
                 .child(caption(text(mount, "/name").to_owned(), cx))
         });
         // Kubernetes adds this volume to all pods, so it explains nothing.
-        let mounts: Vec<Div> = mounts
+        let mounts: Vec<Stateful<Div>> = mounts
             .zip(items(container, "/volumeMounts"))
             .filter(|(_, mount)| !text(mount, "/name").starts_with("kube-api-access-"))
             .map(|(line, _)| line)
@@ -190,6 +193,7 @@ impl DetailsPanel {
             known.push(fact("Mounts", v_flex().gap_0p5().children(mounts)));
         }
         v_flex()
+            .id(("container", index))
             .gap_2()
             .p_3()
             .rounded(radius)
@@ -204,7 +208,7 @@ impl DetailsPanel {
                             .font_semibold()
                             .min_w_0()
                             .truncate()
-                            .child(text(container, "/name").to_owned()),
+                            .child(text!(text(container, "/name").to_owned())),
                     )
                     .when(!role.is_empty(), |this| this.child(caption(role, cx)))
                     .child(div().flex_1())
@@ -214,7 +218,7 @@ impl DetailsPanel {
                             .gap_1p5()
                             .text_color(health_color(state.health, cx))
                             .child(state_shape(state.health, cx))
-                            .child(state.text)
+                            .child(text!(state.text))
                     })),
             )
             .child(
@@ -240,6 +244,7 @@ impl DetailsPanel {
             let link = self.reference("", kind, namespace, name, cx);
             lines.push(
                 h_flex()
+                    .id(("source", lines.len()))
                     .gap_1p5()
                     .child(code(label, cx).text_size(CAPTION))
                     .child(caption("from", cx))
@@ -275,8 +280,9 @@ impl DetailsPanel {
                 plain_values.push(format!("{name}={}", text(variable, "/value")));
             }
         }
-        lines.extend(plain_values.into_iter().map(|line| {
+        lines.extend(plain_values.into_iter().enumerate().map(|(index, line)| {
             code(line, cx)
+                .id(("variable", index))
                 .py_0p5()
                 .text_size(CAPTION)
                 .line_clamp(3)
@@ -310,7 +316,7 @@ fn render_loads(container: &Value, load: Option<&ContainerUsage>, cx: &App) -> V
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(print(used))
+                        .child(used_amount(print(used), used, limits.1))
                         .child(caption(described(amount), cx)),
                 )
                 .child(load_bar(used, limits.0, limits.1, cx).w_full()),

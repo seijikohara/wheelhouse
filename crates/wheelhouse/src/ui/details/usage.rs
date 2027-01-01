@@ -12,7 +12,7 @@ use super::{DetailsPanel, overview::section};
 use crate::{
     format,
     model::usage::{Graph, graph},
-    ui::elements::{Fact, caption, fact, facts, plain},
+    ui::elements::{Fact, button_caption, fact, facts, plain},
 };
 
 const HEIGHT: f32 = 32.;
@@ -72,7 +72,7 @@ impl DetailsPanel {
                 .test_support()
                 .role(Role::Note)
                 .aria_label(text.clone())
-                .child(caption(text, cx))
+                .child(button_caption(text, cx))
         });
         let graphs = (!rows.is_empty()).then(|| facts(rows));
         let content = v_flex().gap_3().children(graphs).children(note);
@@ -156,9 +156,10 @@ fn render_graph(
         .id(id)
         .test_support()
         .role(Role::Image)
-        .aria_label(format!("{name}: {text}"))
+        .aria_label(name)
+        .aria_description(text.clone())
         .gap_1()
         .child(drawing.w_full().h(px(HEIGHT)))
-        .child(caption(text, cx));
+        .child(button_caption(text, cx));
     fact(name, content)
 }
