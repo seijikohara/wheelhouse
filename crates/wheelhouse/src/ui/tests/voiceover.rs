@@ -116,8 +116,8 @@ fn voiceover_reads_the_rows_of_the_palette_and_the_settings(cx: &mut TestAppCont
     app.press("cmd-k");
     // The first row also names the group.
     app.expect_spoken(&[
-        "Contexts, staging, https://192.168.4.10:6443",
-        "Commands, All contexts, ⌘T",
+        "staging, https://192.168.4.10:6443, Contexts",
+        "All contexts, ⌘T, Commands",
         "Settings, ⌘,",
     ]);
     app.press("escape");

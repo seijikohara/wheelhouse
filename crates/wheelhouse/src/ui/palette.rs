@@ -272,10 +272,10 @@ impl Render for Palette {
                 // so the first row also names the group.
                 let title = (position == 0).then_some(&entry.group);
                 let texts = [
-                    title,
                     Some(&entry.label),
                     Some(&entry.detail),
                     shortcut.as_ref(),
+                    title,
                 ];
                 let texts: Vec<_> = texts
                     .into_iter()

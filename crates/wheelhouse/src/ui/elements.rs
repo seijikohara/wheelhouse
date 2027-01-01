@@ -54,13 +54,19 @@ const NEAR_LIMIT: u64 = 90;
 /// The width of the names, with the space before the values.
 const FACT_NAME_WIDTH: f32 = 124.;
 
-/// Creates a text that VoiceOver reads. GPUI creates no accessibility node for a plain string.
+/// Creates a text that VoiceOver reads, unless the text is empty. GPUI creates no accessibility
+/// node for a plain string.
 ///
 /// The place of the call identifies the text. A call that runs several times needs a parent
 /// with a different ID each time. The functions below that show a text have the same rule.
 #[track_caller]
 fn readable(text: impl Into<SharedString>) -> Text {
-    Text::new(ElementId::CodeLocation(*Location::caller()), text.into())
+    let text = text.into();
+    if text.is_empty() {
+        Text::new_inaccessible(text)
+    } else {
+        Text::new(ElementId::CodeLocation(*Location::caller()), text)
+    }
 }
 
 /// Gives a button a description for VoiceOver.
