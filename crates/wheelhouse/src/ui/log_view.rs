@@ -30,7 +30,7 @@ use gpui_kit::{
 use jiff::{SignedDuration, Timestamp};
 use wheelhouse_core::{Error, LogQuery, LogSource, LogUpdate, ObjectRef};
 
-use super::elements::{alert, caption, empty_actions, explained, plain, reading};
+use super::elements::{alert, button_caption, empty_actions, explained, plain, reading};
 use crate::{
     assets::IconName,
     format,
@@ -546,7 +546,7 @@ impl Render for LogView {
                 .flex_none()
                 .px_4()
                 .pb_1()
-                .child(caption(text, cx))
+                .child(button_caption(text, cx))
         });
         v_flex()
             .id("log")

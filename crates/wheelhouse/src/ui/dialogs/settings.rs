@@ -7,18 +7,18 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Rems, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, base,
     component::{
-        ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
         h_flex,
+        label::Label,
         radio::RadioGroup,
-        setting::{
-            SettingField, SettingGroup, SettingItem, SettingPage, Settings as Pages, SettingsState,
-        },
+        setting::{SettingGroup, SettingItem, SettingPage, Settings as Pages, SettingsState},
         switch::Switch,
+        v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, rems,
+    px, rems, text,
 };
 use wheelhouse_core::Context as ClusterContext;
 
@@ -78,6 +78,52 @@ fn page(title: &'static str, icon: IconName) -> SettingPage {
         .resettable(false)
 }
 
+/// Returns a setting with a control on the right, or below the texts in a narrow dialog.
+///
+/// VoiceOver does not read the description of [`SettingItem::new`]. The function shows the
+/// same layout with a node for each text.
+fn setting<E: IntoElement>(
+    title: impl Into<SharedString>,
+    explanation: impl Into<SharedString>,
+    control: impl Fn() -> E + 'static,
+) -> SettingItem {
+    let (title, explanation) = (title.into(), explanation.into());
+    let words = [title.clone(), explanation.clone()];
+    SettingItem::render(move |options, _, cx| {
+        let is_narrow = options.layout() == Axis::Vertical;
+        let texts = v_flex()
+            .map(|this| {
+                if is_narrow {
+                    this.w_full()
+                } else {
+                    this.flex_1().max_w_3_5()
+                }
+            })
+            .child(Label::new(title.clone()).text_sm())
+            .child(
+                div()
+                    .size_full()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text!(explanation.clone())),
+            );
+        div()
+            .w_full()
+            .map(|this| {
+                if is_narrow {
+                    this.v_flex()
+                } else {
+                    this.h_flex().justify_between()
+                }
+            })
+            .gap_3()
+            .child(texts)
+            .child(div().id("field").child(control()))
+    })
+    // The search of the settings compares the words.
+    .keywords(words)
+}
+
 /// Returns a setting with a fixed list of values.
 fn choice<T: Copy + PartialEq + 'static>(
     title: &'static str,
@@ -93,7 +139,7 @@ fn choice<T: Copy + PartialEq + 'static>(
         Some(_) => explanation.to_owned(),
         None => format!("{explanation} The present value is none of the choices."),
     };
-    let field = SettingField::render(move |_, _, _| {
+    let control = move || {
         let values: Vec<T> = options.iter().map(|(value, _)| *value).collect();
         let labels = options.iter().map(|(_, label)| label.clone());
         RadioGroup::horizontal(title)
@@ -104,10 +150,8 @@ fn choice<T: Copy + PartialEq + 'static>(
                     Settings::update(cx, |settings| set(settings, *value));
                 }
             })
-    });
-    SettingItem::new(title, field)
-        .id(title)
-        .description(explanation)
+    };
+    setting(title, explanation, control).id(title)
 }
 
 /// Shows the buttons that change the size of the text.
@@ -133,7 +177,7 @@ fn text_size(values: &Values) -> impl IntoElement + use<> {
                 .w_10()
                 .text_center()
                 .text_size(BODY)
-                .child(format!("{}%", values.text_percent())),
+                .child(text!(format!("{}%", values.text_percent()))),
         )
         .child(step("larger-text", "+", "Larger text", true))
         .child(
@@ -149,11 +193,11 @@ fn text_size(values: &Values) -> impl IntoElement + use<> {
 /// Returns the settings that belong to no connection.
 fn general_page(values: &Values) -> SettingPage {
     let size = values.clone();
-    let text_size = SettingItem::new(
+    let text_size = setting(
         "Text size",
-        SettingField::render(move |_, _, _| text_size(&size)),
-    )
-    .description("The keys are \u{2318}+, \u{2318}\u{2212}, and \u{2318}0.");
+        "The keys are \u{2318}+, \u{2318}\u{2212}, and \u{2318}0.",
+        move || text_size(&size),
+    );
     let intervals = METRICS_INTERVALS.map(|seconds| {
         let label = match seconds {
             0..60 => format!("{seconds} s"),
@@ -222,10 +266,11 @@ fn context_item(index: usize, context: ClusterContext) -> SettingItem {
     SettingItem::render(move |_, _, cx| {
         let is_protected = Settings::get(cx).is_protected(&context);
         let changed = context.clone();
+        let label = "Protected";
         let protection = Switch::new(("protected", index))
             .checked(is_protected)
-            .label("Protected")
-            .accessibility_label(format!("Protect {name}"))
+            .label(label)
+            .accessibility_label(format!("{label}: {name}"))
             // Only the name of the context ends its protection.
             .on_change(move |is_on, window, cx| {
                 if *is_on {
@@ -244,7 +289,7 @@ fn context_item(index: usize, context: ClusterContext) -> SettingItem {
                     .min_w_0()
                     .truncate()
                     .text_size(BODY)
-                    .child(name.clone()),
+                    .child(text!(name.clone())),
             )
             .child(colors(index, &context, cx))
             .child(protection)

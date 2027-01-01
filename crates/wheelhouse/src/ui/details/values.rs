@@ -133,6 +133,7 @@ impl DetailsPanel {
                 )
         });
         v_flex()
+            .id(("value", index))
             .gap_1()
             .child(
                 h_flex()

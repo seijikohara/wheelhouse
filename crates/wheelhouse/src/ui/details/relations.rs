@@ -8,7 +8,7 @@ use gpui_kit::{
     component::{ActiveTheme as _, StyledExt as _, h_flex, v_flex},
     div, point,
     prelude::FluentBuilder as _,
-    px,
+    px, text,
 };
 use jiff::Timestamp;
 use wheelhouse_insight::ObjectRef;
@@ -137,6 +137,7 @@ fn render_row(
     let place = position(index, row.nodes.len());
     let more = (row.hidden > 0).then(|| {
         v_flex()
+            .id(("more", index))
             .absolute()
             .left(place.x)
             .top(place.y)
@@ -145,7 +146,11 @@ fn render_row(
             .justify_center()
             .px_2p5()
             .child(caption(row.layer.name(), cx))
-            .child(div().text_size(BODY).child(format!("{} more", row.hidden)))
+            .child(
+                div()
+                    .text_size(BODY)
+                    .child(text!(format!("{} more", row.hidden))),
+            )
     });
     let nodes = row.nodes.iter().enumerate();
     div()
@@ -182,11 +187,16 @@ fn render_node(
     } else {
         node.object.kind.clone()
     };
+    let name = format!("{kind} {}", node.object.name);
+    let state = summary.as_ref().map(|summary| summary.text.clone());
     let (hover, active) = (theme.list_hover, theme.muted);
     // A `Button` has no place for the state in its border. A missing object is not a button.
     v_flex()
         .id(format!("node-{row}-{column}"))
         .test_support()
+        .role(Role::Group)
+        .aria_label(name.clone())
+        .when_some(state, |this, state| this.aria_description(state))
         .absolute()
         .left(place.x)
         .top(place.y)
@@ -203,7 +213,7 @@ fn render_node(
                 .gap_1()
                 .text_size(CAPTION)
                 .text_color(theme.muted_foreground)
-                .child(div().flex_1().min_w_0().truncate().child(kind.clone()))
+                .child(div().flex_1().min_w_0().truncate().child(kind))
                 .children(summary.map(|summary| state_shape(summary.health, cx))),
         )
         .child(
@@ -216,7 +226,7 @@ fn render_node(
         .when_some(object, |this, object| {
             let model = model.clone();
             this.role(Role::Button)
-                .aria_label(format!("Open {kind} {}", node.object.name))
+                .aria_label(format!("Open {name}"))
                 .focusable()
                 .tab_stop(true)
                 .hover(|this| this.bg(hover))

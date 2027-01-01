@@ -32,7 +32,7 @@ use crate::{
     model::{ClusterEvent, ClusterModel, comparison::Comparison, kinds::plural},
     settings::Settings,
     theme::TITLE,
-    ui::elements::{NO_VERIFICATION, caption, no_verification_mark},
+    ui::elements::{NO_VERIFICATION, button_caption, caption, no_verification_mark},
 };
 
 /// The width of a field for a namespace or a name in pixels.
@@ -479,7 +479,7 @@ impl ComparisonPage {
                 .aria_label(text.clone())
                 .gap_1p5()
                 .child(no_verification_mark(cx))
-                .child(caption(text, cx));
+                .child(button_caption(text, cx));
             Some(warning.into_any_element())
         });
         warnings.collect()
@@ -544,6 +544,7 @@ impl ComparisonPage {
 
 impl Render for ComparisonPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = "Compare";
         v_flex()
             .id("comparison")
             .track_focus(&self.focus)
@@ -562,9 +563,10 @@ impl Render for ComparisonPage {
                         div()
                             .id("comparison-title")
                             .role(Role::Heading)
+                            .aria_label(title)
                             .text_size(TITLE)
                             .font_semibold()
-                            .child("Compare"),
+                            .child(title),
                     )
                     .child(self.render_form(cx)),
             )

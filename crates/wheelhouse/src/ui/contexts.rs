@@ -22,8 +22,8 @@ use wheelhouse_core::Context;
 use super::{
     Shell,
     elements::{
-        NO_VERIFICATION, alert, caption, code, empty_actions, explained, icon_button,
-        no_verification_mark, plain, reading, scroll_area,
+        Described as _, NO_VERIFICATION, alert, button_caption, button_code, caption,
+        empty_actions, explained, icon_button, no_verification_mark, plain, reading, scroll_area,
     },
 };
 use crate::{
@@ -154,9 +154,24 @@ impl ContextsPage {
             .into_iter()
             .chain(warning.map(str::to_owned));
         let label = label.collect::<Vec<_>>().join(", ");
+        let used = used_at.map_or_else(
+            || "Not used yet".to_owned(),
+            |time| format::ago(time, Timestamp::now()),
+        );
+        let default = context.is_current.then_some("default in the terminal");
+        let protected = is_protected.then_some("Protected");
+        let details = [
+            default,
+            Some(server.as_str()),
+            Some(&sign_in),
+            protected,
+            Some(&used),
+        ];
+        let details: Vec<&str> = details.into_iter().flatten().collect();
         Button::new(("context", index.0 * 10_000 + index.1))
             .ghost()
             .accessibility_label(label)
+            .accessibility_description(details.join(", "))
             .w_full()
             .h(px(ROW_HEIGHT))
             .px_3()
@@ -177,53 +192,38 @@ impl ContextsPage {
                                     .child(
                                         div().truncate().font_medium().child(context.name.clone()),
                                     )
-                                    .when(context.is_current, |this| {
-                                        let mut note = caption("default in the terminal", cx)
-                                            .min_w_0()
-                                            .truncate();
+                                    .when_some(default, |this, default| {
+                                        let mut note =
+                                            button_caption(default, cx).min_w_0().truncate();
                                         // The name is more important than the note, so the note shrinks first.
                                         note.style().flex_shrink = Some(NOTE_SHRINK);
                                         this.child(note)
                                     })
                                     .when_some(warning, |this, warning| {
                                         this.child(no_verification_mark(cx))
-                                            .child(caption(warning, cx))
+                                            .child(button_caption(warning, cx))
                                     }),
                             )
                             .child(
-                                code(server, cx)
+                                button_code(server, cx)
                                     .truncate()
                                     .text_size(CAPTION)
                                     .text_color(theme.muted_foreground),
                             ),
                     )
-                    .child(caption(sign_in, cx).w_48().flex_none())
-                    .child(
-                        h_flex()
-                            .w_24()
-                            .flex_none()
-                            .gap_1()
-                            .when(is_protected, |this| {
-                                this.child(
-                                    Icon::new(IconName::Lock)
-                                        .xsmall()
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(caption("Protected", cx))
-                            }),
-                    )
-                    .child(
-                        caption(
-                            used_at.map_or_else(
-                                || "Not used yet".to_owned(),
-                                |time| format::ago(time, Timestamp::now()),
-                            ),
-                            cx,
-                        )
-                        .w_24()
-                        .flex_none()
-                        .text_right(),
-                    ),
+                    .child(button_caption(sign_in, cx).w_48().flex_none())
+                    .child(h_flex().w_24().flex_none().gap_1().when_some(
+                        protected,
+                        |this, protected| {
+                            this.child(
+                                Icon::new(IconName::Lock)
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(button_caption(protected, cx))
+                        },
+                    ))
+                    .child(button_caption(used, cx).w_24().flex_none().text_right()),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(context.clone(), window, cx);
@@ -241,6 +241,7 @@ impl ContextsPage {
                 let added = group.files.clone();
                 elements.push(
                     h_flex()
+                        .id(("files", position))
                         .h_8()
                         .mt_3()
                         .px_3()
@@ -321,6 +322,7 @@ impl Render for ContextsPage {
             .content(empty_actions(add("add-first-file").primary()))
             .into_any_element();
         }
+        let title = "Contexts";
         let rows = self.render_groups(cx);
         let is_empty = rows.is_empty();
         let content = v_flex()
@@ -339,10 +341,11 @@ impl Render for ContextsPage {
                         div()
                             .id("contexts-title")
                             .role(Role::Heading)
+                            .aria_label(title)
                             .flex_1()
                             .text_size(TITLE)
                             .font_semibold()
-                            .child("Contexts"),
+                            .child(title),
                     )
                     .child(
                         div()

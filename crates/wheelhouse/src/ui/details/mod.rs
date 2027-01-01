@@ -26,6 +26,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
+    text,
 };
 use jiff::Timestamp;
 use wheelhouse_core::{Collection, Control, Event, Object, ObjectRef, Query, WatchState};
@@ -300,7 +301,7 @@ impl DetailsPanel {
                     .text_size(BODY)
                     .text_color(health_color(summary.health, cx))
                     .child(state_shape(summary.health, cx))
-                    .child(summary.text)
+                    .child(text!(summary.text))
             })
         };
         v_flex()
@@ -322,6 +323,7 @@ impl DetailsPanel {
                 div()
                     .id("details-title")
                     .role(Role::Heading)
+                    .aria_label(object.name().to_owned())
                     .text_size(TITLE)
                     .font_semibold()
                     .line_height(gpui_kit::relative(1.25))

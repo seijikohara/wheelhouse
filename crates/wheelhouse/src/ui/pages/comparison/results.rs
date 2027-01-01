@@ -1,13 +1,14 @@
 //! The result of a comparison.
 
 use gpui_kit::{
-    AnyElement, App, Context, Div, IntoElement, ParentElement as _, Styled as _,
+    AnyElement, App, Context, Div, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
     component::{
         ActiveTheme as _, StyledExt as _, button::Button, collapsible::Collapsible, h_flex, v_flex,
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative,
+    px, relative, text,
 };
 use wheelhouse_core::{Error, ObjectRef};
 use wheelhouse_insight::{Difference, Side};
@@ -24,8 +25,8 @@ use crate::{
     ui::{
         details::object_link,
         elements::{
-            caption, disclosure, empty, empty_actions, explained, heading, plain, reading,
-            scroll_area,
+            button_caption, caption, disclosure, empty, empty_actions, explained, heading, plain,
+            reading, scroll_area,
         },
     },
 };
@@ -57,28 +58,40 @@ fn row(field: impl IntoElement, left: impl IntoElement, right: impl IntoElement)
         .child(value(right.into_any_element()))
 }
 
-/// Shows the value of one side.
-fn side(side: &Side, cx: &App) -> AnyElement {
+/// Shows the value of one side. VoiceOver also reads the place, because it does not read the
+/// header of the column with the value.
+fn side(place: &SharedString, side: &Side, cx: &App) -> Div {
     let theme = cx.theme();
-    let quiet = |text: &'static str| div().text_color(theme.muted_foreground).child(text);
+    let value = |text: &str| {
+        v_flex()
+            .id("value")
+            .role(Role::Label)
+            .aria_value(format!("{place}: {text}"))
+    };
+    let quiet = |text: &'static str| {
+        let color = theme.muted_foreground;
+        div().child(value(text).text_color(color).child(text))
+    };
     let Some(text) = side_text(side) else {
-        return quiet("Not set").into_any_element();
+        return quiet("Not set");
     };
     if *side == Side::Hidden {
-        return quiet("Hidden value").into_any_element();
+        return quiet("Hidden value");
     }
     let more = text.lines().count().saturating_sub(MOST_LINES);
+    let more = (more > 0).then(|| format!("{more} more lines"));
     let text = text.lines().take(MOST_LINES).collect::<Vec<_>>().join("\n");
-    v_flex()
-        .child(
-            div()
-                .font_family(theme.mono_font_family.clone())
-                .child(text),
-        )
-        .when(more > 0, |this| {
-            this.child(caption(format!("{more} more lines"), cx))
-        })
-        .into_any_element()
+    let words = [Some(text.as_str()), more.as_deref()];
+    let words: Vec<_> = words.into_iter().flatten().collect();
+    div().child(
+        value(&words.join("\n"))
+            .child(
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(text),
+            )
+            .children(more.map(|more| button_caption(more, cx))),
+    )
 }
 
 /// Shows the different lines of a long text over both columns.
@@ -92,31 +105,46 @@ fn lines(lines: &[String], cx: &App) -> AnyElement {
         .border_color(theme.border)
         .overflow_hidden()
         .font_family(theme.mono_font_family.clone())
-        .children(lines.iter().take(MOST_LINES).map(|line| {
-            div()
-                .px_2()
-                .min_h_4()
-                .when(line.starts_with('-'), |this| this.bg(removed))
-                .when(line.starts_with('+'), |this| this.bg(added))
-                .child(line.clone())
-        }))
+        .children(
+            lines
+                .iter()
+                .take(MOST_LINES)
+                .enumerate()
+                .map(|(index, line)| {
+                    div()
+                        .px_2()
+                        .min_h_4()
+                        .when(line.starts_with('-'), |this| this.bg(removed))
+                        .when(line.starts_with('+'), |this| this.bg(added))
+                        .child(text!(id = ("line", index), line.clone()))
+                }),
+        )
         .when(more > 0, |this| {
             this.child(caption(format!("{more} more lines"), cx).px_2())
         })
         .into_any_element()
 }
 
-fn field(difference: &Difference, cx: &App) -> Div {
+fn field(
+    index: usize,
+    places: &[SharedString; 2],
+    difference: &Difference,
+    cx: &App,
+) -> Stateful<Div> {
     let path = difference.path.to_string();
     // A long path must not break within a name.
     let parts = path
         .split_inclusive('.')
         .map(|part| div().child(part.to_owned()));
     let path = h_flex()
+        .id("path")
+        .role(Role::Label)
+        .aria_value(path.clone())
         .flex_wrap()
         .font_family(cx.theme().mono_font_family.clone())
         .children(parts);
-    match different_lines(difference) {
+    let [left, right] = places;
+    let row = match different_lines(difference) {
         Some(text) => h_flex()
             .items_start()
             .gap_3()
@@ -124,10 +152,11 @@ fn field(difference: &Difference, cx: &App) -> Div {
             .child(div().flex_1().min_w_0().child(lines(&text, cx))),
         None => row(
             path,
-            side(&difference.left, cx),
-            side(&difference.right, cx),
+            side(left, &difference.left, cx).id("left"),
+            side(right, &difference.right, cx).id("right"),
         ),
-    }
+    };
+    row.id(("field", index))
 }
 
 impl ComparisonPage {
@@ -204,7 +233,7 @@ impl ComparisonPage {
                         div()
                             .text_size(BODY)
                             .font_medium()
-                            .child(format!("{names}: {}", summary.join(" · "))),
+                            .child(text!(format!("{names}: {}", summary.join(" · ")))),
                     )
                     .child(caption(
                         "The comparison leaves out the values that each cluster sets, such as the \
@@ -230,32 +259,36 @@ impl ComparisonPage {
             .map(|(index, (name, differences))| {
                 let is_open = self.open.contains(name);
                 let name = name.clone();
+                let count = format::count(differences.len(), "field");
+                let label = format!("{name}, {count}");
                 let title = h_flex()
                     .min_w_0()
                     .gap_2()
                     .child(div().min_w_0().truncate().font_medium().child(name.clone()))
-                    .child(caption(format::count(differences.len(), "field"), cx).flex_none());
+                    .child(button_caption(count, cx).flex_none());
                 // A closed part draws no fields.
                 let shown = if is_open { differences.as_slice() } else { &[] };
                 Collapsible::new()
                     .open(is_open)
                     .child(
-                        disclosure(("different", index), is_open, name.clone(), title, cx)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        disclosure(("different", index), is_open, label, title, cx).on_click(
+                            cx.listener(move |this, _, _, cx| {
                                 if !this.open.remove(&name) {
                                     this.open.insert(name.clone());
                                 }
                                 cx.notify();
-                            })),
+                            }),
+                        ),
                     )
                     .content(
                         v_flex()
+                            .id(("fields", index))
                             .pl(px(INDENT))
                             .pb_3()
                             .text_size(CAPTION)
                             .line_height(relative(1.5))
-                            .children(shown.iter().map(|difference| {
-                                field(difference, cx)
+                            .children(shown.iter().enumerate().map(|(index, difference)| {
+                                field(index, &report.places, difference, cx)
                                     .py_1p5()
                                     .border_b_1()
                                     .border_color(cx.theme().border)
@@ -268,7 +301,7 @@ impl ComparisonPage {
             .gap_1()
             .child(heading("Different"))
             .child(
-                row("Field", left, right)
+                row(text!("Field"), text!(left), text!(right))
                     .pl(px(INDENT))
                     .py_1()
                     .text_size(CAPTION)
@@ -300,6 +333,7 @@ impl ComparisonPage {
             object_link((part, position), object, name.clone(), &self.model, cx)
         });
         v_flex()
+            .id(part)
             .gap_1()
             .child(heading(format!("Only in {}", report.places[index])))
             .children(names)

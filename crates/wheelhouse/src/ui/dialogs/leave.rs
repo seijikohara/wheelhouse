@@ -16,7 +16,7 @@ use gpui_kit::{
 
 use crate::{
     model::proposal::HelmChange,
-    ui::{elements::paragraph, held_keys},
+    ui::{elements::group_paragraph, held_keys},
 };
 
 const WIDTH: f32 = 440.;
@@ -142,7 +142,7 @@ impl Question {
                         .role(Role::Group)
                         .aria_label(reasons.join(" "))
                         .gap_2()
-                        .children(reasons.iter().cloned().map(paragraph)),
+                        .children(reasons.iter().cloned().map(group_paragraph)),
                 )
                 // The library calls this for the Return key while no button has the focus.
                 .on_ok(|_, _, _| false)

@@ -80,8 +80,8 @@ fn the_search_finds_a_context(cx: &mut TestAppContext) {
     let mut app = TestApp::new(cx);
     app.press("cmd-,");
     app.input("staging");
-    assert!(app.has_name("Protect staging"));
-    assert!(!app.has_name("Protect production"));
+    assert!(app.has_name("Protected: staging"));
+    assert!(!app.has_name("Protected: production"));
 }
 
 #[gpui_kit::test]
@@ -149,7 +149,7 @@ fn a_held_key_on_a_protection_opens_one_question(cx: &mut TestAppContext) {
         app.press("escape");
         app.wait(Duration::from_secs(1));
         assert!(!app.has("keep-protection"), "{key}");
-        assert!(app.has_name("Protect production"), "{key}");
+        assert!(app.has_name("Protected: production"), "{key}");
         assert!(app.has_focus(("protected", 1_usize)), "{key}");
     }
 }

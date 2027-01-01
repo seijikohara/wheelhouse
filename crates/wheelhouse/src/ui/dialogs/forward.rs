@@ -1,8 +1,8 @@
 //! Asks for the port of an object, and for the port of the Mac.
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window,
+    App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
     component::{
         Disableable as _, Sizable as _, WindowExt as _,
         button::{Button, ButtonVariants as _},
@@ -127,6 +127,7 @@ impl Render for ForwardDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let field = |name: &'static str, input: Input, cx: &App| {
             v_flex()
+                .id(name)
                 .gap_1p5()
                 .child(caption(name, cx))
                 .child(input.aria_label(name))

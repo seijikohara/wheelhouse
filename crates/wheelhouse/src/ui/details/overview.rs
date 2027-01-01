@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui_kit::{
     AnyElement, App, Context, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, TestSupportExt as _,
+    ParentElement as _, SharedString, Stateful, Styled as _, TestSupportExt as _, Text,
     base::Link,
     component::{
         ActiveTheme as _, Sizable as _, StyledExt as _,
@@ -16,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, relative,
+    px, relative, text,
 };
 use jiff::Timestamp;
 use serde_json::Value;
@@ -34,8 +34,8 @@ use crate::{
     },
     theme::{BODY, CAPTION, health_color, severity_color},
     ui::elements::{
-        Fact, banner, caption, code, copy_button, disclosure, fact, facts, heading, load_bar,
-        prose, state_shape,
+        Fact, banner, button_caption, caption, code, copy_button, disclosure, fact, facts, heading,
+        load_bar, prose, state_shape, used_amount,
     },
 };
 
@@ -52,7 +52,7 @@ pub(super) fn section(title: impl Into<SharedString>, content: impl IntoElement)
 
 /// Returns a fact with a text, if the object has the value.
 fn text_fact(name: &'static str, value: &str) -> Option<Fact> {
-    (!value.is_empty()).then(|| fact(name, value.to_owned()))
+    (!value.is_empty()).then(|| fact(name, text!(value.to_owned())))
 }
 
 /// Shows the name of an object. A click opens its details.
@@ -65,9 +65,10 @@ pub fn object_link(
     model: &Entity<ClusterModel>,
     cx: &App,
 ) -> AnyElement {
-    let label = label.into();
+    let (id, label) = (id.into(), label.into());
     let Some(object) = object else {
-        return div().text_size(BODY).child(label).into_any_element();
+        let text = Text::new(id, label);
+        return div().text_size(BODY).child(text).into_any_element();
     };
     let model = model.clone();
     let color = cx.theme().link;
@@ -174,6 +175,7 @@ impl DetailsPanel {
                     IconName::TriangleAlert,
                     severity_color(finding.severity, cx),
                     v_flex()
+                        .id(("finding", index))
                         .items_start()
                         .gap_1()
                         .child(div().font_medium().child(prose(&finding.title, cx)))
@@ -339,7 +341,7 @@ impl DetailsPanel {
         let count = objects.len();
         let limit = if is_open { count } else { LINK_LIMIT };
         let model = self.model.read(cx);
-        let rows: Vec<Div> = objects
+        let rows: Vec<Stateful<Div>> = objects
             .into_iter()
             .take(limit)
             .enumerate()
@@ -355,6 +357,7 @@ impl DetailsPanel {
                     cx,
                 );
                 h_flex()
+                    .id((title, index))
                     .gap_3()
                     .child(div().flex_1().min_w_0().overflow_hidden().child(link))
                     .children(summary.map(|summary| {
@@ -363,7 +366,7 @@ impl DetailsPanel {
                             .gap_1p5()
                             .text_color(health_color(summary.health, cx))
                             .child(state_shape(summary.health, cx))
-                            .child(summary.text)
+                            .child(text!(summary.text))
                     }))
             })
             .collect();
@@ -457,7 +460,7 @@ impl DetailsPanel {
             let text = format!("{} of {}", print(used), print(capacity));
             let content = v_flex()
                 .gap_1()
-                .child(text)
+                .child(used_amount(text, used, Some(capacity)))
                 .child(load_bar(used, None, Some(capacity), cx).w_full());
             Some(fact(name, content))
         };
@@ -509,9 +512,9 @@ impl DetailsPanel {
                 };
                 let address = format!("{host}{}", text(route, "/path"));
                 let link = self.reference("", "Service", namespace, service, cx);
-                let id = ("route", rows.len());
                 rows.push(
                     v_flex()
+                        .id(("route", rows.len()))
                         .py_1p5()
                         .border_t_1()
                         .border_color(cx.theme().border)
@@ -521,7 +524,7 @@ impl DetailsPanel {
                                 .gap_1p5()
                                 .child(caption("to", cx))
                                 .child(object_link(
-                                    id,
+                                    "service",
                                     link,
                                     format!("{service}:{port}"),
                                     &self.model,
@@ -540,12 +543,13 @@ impl DetailsPanel {
             return None;
         }
         let now = Timestamp::now();
-        let rows = conditions.iter().map(|condition| {
+        let rows = conditions.iter().enumerate().map(|(index, condition)| {
             let status = text(condition, "/status");
             let time = text(condition, "/lastTransitionTime").parse().ok();
             let reason = text(condition, "/reason");
             let message = text(condition, "/message");
             v_flex()
+                .id(("condition", index))
                 .py_1p5()
                 .border_t_1()
                 .border_color(cx.theme().border)
@@ -558,18 +562,18 @@ impl DetailsPanel {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(text(condition, "/type").to_owned()),
+                                .child(text!(text(condition, "/type").to_owned())),
                         )
                         .child(
                             div()
                                 .when(status != "True", |this| {
                                     this.text_color(cx.theme().muted_foreground)
                                 })
-                                .child(match status {
+                                .child(text!(match status {
                                     "True" => "Yes",
                                     "False" => "No",
                                     _ => "Unknown",
-                                }),
+                                })),
                         )
                         .children(time.map(|time: Timestamp| {
                             caption(format::age(Some(time), now), cx)
@@ -611,7 +615,7 @@ impl DetailsPanel {
         let name = h_flex()
             .gap_2()
             .child(div().font_semibold().child(title))
-            .child(caption(count.clone(), cx));
+            .child(button_caption(count.clone(), cx));
         let rows = values
             .iter()
             .enumerate()
@@ -620,6 +624,7 @@ impl DetailsPanel {
                 let line = format!("{key}={}", value.as_str().unwrap_or_default());
                 let copied = line.clone();
                 h_flex()
+                    .id(SharedString::from(format!("{title}-{index}")))
                     .items_start()
                     .gap_2()
                     .child(
@@ -671,7 +676,7 @@ fn replicas(json: &Value, cx: &App) -> Fact {
     let percent = ready as f32 / wanted as f32 * 100.;
     let mut content = v_flex()
         .gap_1()
-        .child(format!("{ready} of {wanted} ready"))
+        .child(text!(format!("{ready} of {wanted} ready")))
         .child(
             Progress::new("ready-pods")
                 .small()

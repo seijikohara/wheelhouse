@@ -7,6 +7,7 @@ mod sidebar;
 mod small_window;
 mod stopping;
 mod tabs;
+mod voiceover;
 
 use std::{sync::Arc, time::Duration};
 
@@ -764,6 +765,16 @@ impl TestApp<'_> {
             .unwrap()
     }
 
+    /// Returns the accessible description of an element.
+    fn described_in(&mut self, id: impl Into<ElementId>) -> String {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                window.find(id).description().unwrap_or_default().to_owned()
+            })
+            .unwrap()
+    }
+
     fn object(&self, kind: &str, name: &str) -> ObjectRef {
         ObjectRef::new(resource(kind), Some("shop"), name)
     }
@@ -899,19 +910,20 @@ fn the_details_show_the_history_of_the_use(cx: &mut TestAppContext) {
     app.wait(Duration::from_secs(31));
     app.wait(Duration::from_secs(31));
     assert!(!app.has("usage-note"));
-    let cpu = app.shown_in("cpu-history");
-    assert!(cpu.starts_with("CPU: ") && cpu.contains(" now, "), "{cpu}");
+    assert_eq!(app.shown_in("cpu-history"), "CPU");
+    let cpu = app.described_in("cpu-history");
+    assert!(cpu.contains(" now, "), "{cpu}");
     assert!(cpu.ends_with(" in 1 minute"), "{cpu}");
-    assert!(app.shown_in("memory-history").contains(" MiB"));
+    assert!(app.described_in("memory-history").contains(" MiB"));
     app.show_tab(app.object("Node", "node-a"), DetailTab::Overview);
-    let cpu = app.shown_in("cpu-history");
-    assert_eq!(cpu, "CPU: 1.35 now, 1.15 to 1.35 in 1 minute");
+    let cpu = app.described_in("cpu-history");
+    assert_eq!(cpu, "1.35 now, 1.15 to 1.35 in 1 minute");
 
     // The history stays, and the reason for the missing values appears.
     app.engine.staging.forbid("PodMetrics");
     app.wait(Duration::from_secs(31));
     app.show_tab(pod, DetailTab::Overview);
-    let cpu = app.shown_in("cpu-history");
+    let cpu = app.described_in("cpu-history");
     assert!(cpu.contains(" last, ") && !cpu.contains(" now"), "{cpu}");
     let note = app.shown_in("usage-note");
     assert!(note.contains("Install metrics-server"), "{note}");

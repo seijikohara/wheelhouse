@@ -561,9 +561,10 @@ impl Render for Terminal {
                     .border_color(border)
             }))
             .children(self.end.clone().map(|message| {
-                self.message(message)
+                self.message(message.clone())
                     .id("end")
                     .role(Role::Status)
+                    .aria_label(message)
                     .border_t_1()
                     .border_color(border)
             }))

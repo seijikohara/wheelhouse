@@ -1,7 +1,8 @@
 //! The events of an object.
 
 use gpui_kit::{
-    AnyElement, App, IntoElement, ParentElement as _, Styled as _,
+    AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, Role,
+    StatefulInteractiveElement as _, Styled as _,
     component::{ActiveTheme as _, Icon, Sizable as _, StyledExt as _, h_flex, v_flex},
     div,
     prelude::FluentBuilder as _,
@@ -24,7 +25,7 @@ pub fn render(events: &[Event], cx: &App) -> AnyElement {
     v_flex()
         .px_4()
         .py_2()
-        .children(events.iter().map(|event| {
+        .children(events.iter().enumerate().map(|(index, event)| {
             let time = event.last_at.map(|time| format::ago(time, now));
             let count = (event.count > 1).then(|| {
                 let first = event.first_at.map(|time| format::ago(time, now));
@@ -33,7 +34,18 @@ pub fn render(events: &[Event], cx: &App) -> AnyElement {
                     None => format!("{} times", event.count),
                 }
             });
+            // VoiceOver reads the meaning of the icon with the reason.
+            let reason = div()
+                .id("reason")
+                .role(Role::Label)
+                .aria_value(event.reason.clone())
+                .when(event.is_warning, |this| this.aria_description("Warning"))
+                .flex_1()
+                .min_w_0()
+                .font_medium()
+                .child(event.reason.clone());
             h_flex()
+                .id(("event", index))
                 .items_start()
                 .gap_2()
                 .py_2p5()
@@ -62,13 +74,7 @@ pub fn render(events: &[Event], cx: &App) -> AnyElement {
                         .child(
                             h_flex()
                                 .gap_2()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_medium()
-                                        .child(event.reason.clone()),
-                                )
+                                .child(reason)
                                 .children(time.map(|time| caption(time, cx))),
                         )
                         .child(prose(&event.message, cx))

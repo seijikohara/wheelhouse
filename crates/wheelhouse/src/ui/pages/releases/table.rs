@@ -21,7 +21,7 @@ use crate::{
     theme::{BODY, CAPTION},
     ui::{
         data_table::{self, cell, text},
-        elements::{caption, state_shape},
+        elements::{button_caption, state_shape},
         pages::list::fit,
     },
 };
@@ -220,7 +220,7 @@ impl TableDelegate for ReleaseTable {
             ReleaseColumn::Name => cell
                 .gap_2()
                 .child(label)
-                .children(row.store.map(|store| caption(store, cx).flex_none())),
+                .children(row.store.map(|store| button_caption(store, cx).flex_none())),
             ReleaseColumn::State => cell
                 .gap_1p5()
                 .child(state_shape(health(&row.release), cx))
